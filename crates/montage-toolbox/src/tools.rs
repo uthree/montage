@@ -6,7 +6,7 @@ use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
     AssetId, AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, TextAlign,
-    TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
+    TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
 use montage_session::{EditCommand, ExportOptions, RenderEngine, Session};
@@ -87,11 +87,12 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "preview_frame",
-            description: "Render the composited frame at a timeline frame index (or current playhead) and return it as a PNG image.",
+            description: "Render the composited frame at a timeline frame index or timestamp (seconds) and return it as a PNG image.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "frame": { "type": "integer", "minimum": 0, "description": "Timeline frame index (defaults to current playhead)" },
+                    "sec": { "type": "number", "minimum": 0.0, "description": "Optional timestamp in seconds (overrides frame when provided)" },
                     "width": { "type": "integer", "minimum": 64, "maximum": 1920, "description": "Optional preview width (defaults to 640)" }
                 }
             }),
@@ -99,14 +100,30 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "contact_sheet",
-            description: "Render a grid of evenly sampled frames across a timeline range as a single PNG contact sheet.",
+            description: "Render a grid of evenly sampled frames across a timeline range as a single PNG contact sheet, alongside frame/timecode metadata for each cell.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "start_frame": { "type": "integer", "minimum": 0 },
                     "end_frame": { "type": "integer", "minimum": 0 },
+                    "start_sec": { "type": "number", "minimum": 0.0 },
+                    "end_sec": { "type": "number", "minimum": 0.0 },
                     "cols": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
                     "rows": { "type": "integer", "minimum": 1, "maximum": 8, "default": 3 }
+                }
+            }),
+            safety: ToolSafety::ReadOnly,
+        },
+        ToolDef {
+            name: "analyze_audio",
+            description: "Analyze an audio-bearing asset to detect silence intervals and active speech segments for rough-cut and subtitle planning.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["asset_id"],
+                "properties": {
+                    "asset_id": { "type": "string" },
+                    "silence_threshold_db": { "type": "number", "default": -35.0 },
+                    "min_silence_secs": { "type": "number", "default": 0.4 }
                 }
             }),
             safety: ToolSafety::ReadOnly,
@@ -172,6 +189,48 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "y": { "type": "number", "default": 0.0 },
                     "align": { "type": "string", "enum": ["left", "center", "right"], "default": "center" },
                     "name": { "type": "string" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "add_subtitles",
+            description: "Place a batch of timestamped subtitles onto a dedicated subtitle video track in a single Undo step.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["entries"],
+                "properties": {
+                    "track_id": { "type": "string", "description": "Optional video track ID; creates or reuses a 'Subtitles' track when omitted" },
+                    "font_size": { "type": "number", "default": 52.0 },
+                    "y_offset": { "type": "number", "description": "Vertical offset from center in canvas pixels (defaults to lower-third)" },
+                    "entries": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["start_sec", "end_sec", "text"],
+                            "properties": {
+                                "start_sec": { "type": "number", "minimum": 0.0 },
+                                "end_sec": { "type": "number", "minimum": 0.0 },
+                                "text": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "cut_range",
+            description: "Cut a timeline interval [start, end) across unlocked tracks and optionally ripple subsequent clips left to close the gap (single Undo step).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "start_frame": { "type": "integer", "minimum": 0 },
+                    "end_frame": { "type": "integer", "minimum": 1 },
+                    "start_sec": { "type": "number", "minimum": 0.0 },
+                    "end_sec": { "type": "number", "minimum": 0.0 },
+                    "ripple": { "type": "boolean", "default": true },
+                    "track_ids": { "type": "array", "items": { "type": "string" } }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
@@ -461,10 +520,14 @@ pub fn dispatch_tool(
         }
         "preview_frame" => {
             let p = session.project();
-            let frame = args
-                .get("frame")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(|| session.playhead_frame());
+            let fps = p.canvas.fps;
+            let frame = if let Some(sec) = args.get("sec").and_then(Value::as_f64) {
+                secs_to_frames(sec, fps)
+            } else {
+                args.get("frame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| session.playhead_frame())
+            };
             let width = args
                 .get("width")
                 .and_then(Value::as_u64)
@@ -480,7 +543,8 @@ pub fn dispatch_tool(
             Ok(ToolOutput {
                 text: json!({
                     "frame": frame,
-                    "timecode": format_timecode(frame, p.canvas.fps),
+                    "sec": frames_to_secs(frame, fps),
+                    "timecode": format_timecode(frame, fps),
                     "width": width,
                     "height": height,
                 })
@@ -490,28 +554,85 @@ pub fn dispatch_tool(
         }
         "contact_sheet" => {
             let p = session.project();
-            let start = args.get("start_frame").and_then(Value::as_u64).unwrap_or(0);
-            let end = args
-                .get("end_frame")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(|| p.duration_frames().saturating_sub(1));
-            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(4) as u32;
-            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(3) as u32;
+            let fps = p.canvas.fps;
+            let start = if let Some(s) = args.get("start_sec").and_then(Value::as_f64) {
+                secs_to_frames(s, fps)
+            } else {
+                args.get("start_frame").and_then(Value::as_u64).unwrap_or(0)
+            };
+            let end = if let Some(e) = args.get("end_sec").and_then(Value::as_f64) {
+                secs_to_frames(e, fps)
+            } else {
+                args.get("end_frame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| p.duration_frames().saturating_sub(1))
+            };
+            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as u32;
+            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(3).clamp(1, 8) as u32;
 
             let png = renderer
                 .render_contact_sheet_png(p, start, end, cols, rows, 240)
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+            let count = (cols * rows) as usize;
+            let span = end.saturating_sub(start);
+            let cells: Vec<Value> = (0..count)
+                .map(|i| {
+                    let f = if count <= 1 {
+                        start
+                    } else {
+                        start + (span * i as u64) / (count as u64 - 1)
+                    };
+                    json!({
+                        "index": i,
+                        "row": i as u32 / cols,
+                        "col": i as u32 % cols,
+                        "frame": f,
+                        "sec": frames_to_secs(f, fps),
+                        "timecode": format_timecode(f, fps),
+                    })
+                })
+                .collect();
+
             Ok(ToolOutput {
                 text: json!({
                     "start_frame": start,
                     "end_frame": end,
                     "cols": cols,
                     "rows": rows,
+                    "cells": cells,
                 })
                 .to_string(),
                 image_png_base64: Some(b64),
             })
+        }
+        "analyze_audio" => {
+            let asset_id = AssetId::from(req_str(&args, "asset_id")?);
+            let threshold_db = args
+                .get("silence_threshold_db")
+                .and_then(Value::as_f64)
+                .unwrap_or(-35.0) as f32;
+            let min_silence = args
+                .get("min_silence_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.4);
+            let analysis = renderer
+                .analyze_asset_audio(session.project(), &asset_id, threshold_db, min_silence)
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "asset_id": asset_id,
+                "duration_secs": analysis.duration_secs,
+                "silence_segments": analysis.silence_segments.iter().map(|s| json!({
+                    "start_sec": s.start_secs,
+                    "end_sec": s.end_secs,
+                    "rms_db": s.rms_db,
+                })).collect::<Vec<_>>(),
+                "active_segments": analysis.active_segments.iter().map(|s| json!({
+                    "start_sec": s.start_secs,
+                    "end_sec": s.end_secs,
+                    "rms_db": s.rms_db,
+                })).collect::<Vec<_>>(),
+            })))
         }
         "add_track" => {
             let kind = match req_str(&args, "kind")? {
@@ -625,6 +746,139 @@ pub fn dispatch_tool(
                 .apply(EditCommand::AddClip { track_id, clip })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "clip_id": out.clip_id })))
+        }
+        "add_subtitles" => {
+            let entries = args
+                .get("entries")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ToolboxError::InvalidArg("missing array field 'entries'".into()))?;
+            let font_size = args
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(52.0) as f32;
+            let canvas_h = session.project().canvas.height as f32;
+            let y_offset = args
+                .get("y_offset")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .unwrap_or(canvas_h * 0.36);
+            let fps = session.project().canvas.fps;
+
+            let track_id = if let Some(tid) = args.get("track_id").and_then(Value::as_str) {
+                TrackId::from(tid)
+            } else if let Some(existing) = session
+                .project()
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Video && t.name == "Subtitles")
+            {
+                existing.id.clone()
+            } else {
+                let out = session
+                    .apply(EditCommand::AddTrack {
+                        kind: TrackKind::Video,
+                        name: "Subtitles".into(),
+                    })
+                    .map_err(|e| ToolboxError::Session(e.to_string()))?;
+                out.track_id
+                    .ok_or_else(|| ToolboxError::Session("failed to create Subtitles track".into()))?
+            };
+
+            let mut clips = Vec::with_capacity(entries.len());
+            let mut clip_ids = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let start_sec = entry
+                    .get("start_sec")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| ToolboxError::InvalidArg("entry missing 'start_sec'".into()))?;
+                let end_sec = entry
+                    .get("end_sec")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| ToolboxError::InvalidArg("entry missing 'end_sec'".into()))?;
+                let text = entry
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolboxError::InvalidArg("entry missing 'text'".into()))?
+                    .to_string();
+                let start_frame = secs_to_frames(start_sec, fps);
+                let end_frame = secs_to_frames(end_sec, fps).max(start_frame + 1);
+                let preview: String = text.chars().take(18).collect();
+                let cid = ClipId::new();
+                clip_ids.push(cid.clone());
+                clips.push(Clip {
+                    id: cid,
+                    name: format!("Sub: {preview}"),
+                    source: ClipSource::Text(TextOverlay {
+                        text,
+                        font_size,
+                        align: TextAlign::Center,
+                        ..TextOverlay::default()
+                    }),
+                    start_frame,
+                    duration_frames: end_frame - start_frame,
+                    transform: Transform2D {
+                        y: y_offset,
+                        ..Transform2D::default()
+                    },
+                    color: ColorGrade::default(),
+                    video_fade: FadeEnvelope::default(),
+                    audio: AudioParams::default(),
+                });
+            }
+
+            session
+                .apply(EditCommand::AddBatchClips {
+                    track_id: track_id.clone(),
+                    clips,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+
+            Ok(ToolOutput::json(json!({
+                "track_id": track_id,
+                "added_count": clip_ids.len(),
+                "clip_ids": clip_ids,
+            })))
+        }
+        "cut_range" => {
+            let fps = session.project().canvas.fps;
+            let start_frame = if let Some(s) = args.get("start_sec").and_then(Value::as_f64) {
+                secs_to_frames(s, fps)
+            } else {
+                req_u64(&args, "start_frame")?
+            };
+            let end_frame = if let Some(e) = args.get("end_sec").and_then(Value::as_f64) {
+                secs_to_frames(e, fps)
+            } else {
+                req_u64(&args, "end_frame")?
+            };
+            let ripple = args.get("ripple").and_then(Value::as_bool).unwrap_or(true);
+            let track_ids = args
+                .get("track_ids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(TrackId::from)
+                        .collect::<Vec<_>>()
+                });
+
+            session
+                .apply(EditCommand::CutRange {
+                    start_frame,
+                    end_frame,
+                    ripple,
+                    track_ids,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+
+            let new_dur = session.project().duration_frames();
+            Ok(ToolOutput::json(json!({
+                "cut_start_frame": start_frame,
+                "cut_end_frame": end_frame,
+                "ripple": ripple,
+                "new_duration_frames": new_dur,
+                "new_duration_timecode": format_timecode(new_dur, fps),
+            })))
         }
         "add_color_clip" => {
             let track_id = TrackId::from(req_str(&args, "track_id")?);
@@ -1013,5 +1267,29 @@ mod tests {
         let reopened = Session::open(&save_path).unwrap();
         assert_eq!(reopened.project().duration_frames(), 60);
         let _ = std::fs::remove_file(&save_path);
+
+        // Verify cut_range (ripple) and batch add_subtitles tools.
+        let cut = dispatch_tool(
+            &mut session,
+            &mut renderer,
+            "cut_range",
+            json!({ "start_frame": 15, "end_frame": 30, "ripple": true }),
+        )
+        .unwrap();
+        assert!(cut.text.contains("\"new_duration_frames\": 45"));
+
+        let subs = dispatch_tool(
+            &mut session,
+            &mut renderer,
+            "add_subtitles",
+            json!({
+                "entries": [
+                    { "start_sec": 0.0, "end_sec": 0.7, "text": "最初の字幕" },
+                    { "start_sec": 0.8, "end_sec": 1.5, "text": "次の字幕" }
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(subs.text.contains("\"added_count\": 2"));
     }
 }

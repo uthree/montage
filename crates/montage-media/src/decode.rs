@@ -1,7 +1,10 @@
 //! Media frame and audio decoding behind a pluggable [`MediaDecoder`] trait.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+use montage_core::FrameRate;
 
 use crate::error::MediaError;
 use crate::ffmpeg::FfmpegPaths;
@@ -181,5 +184,93 @@ impl MediaDecoder for FfmpegDecoder {
             samples.push(f32::from_le_bytes(chunk));
         }
         Ok(samples)
+    }
+}
+
+/// Sequential video frame stream backed by a single long-lived `ffmpeg` stdout pipe.
+///
+/// Used during continuous playback and offline export to avoid spawning a new `ffmpeg`
+/// process for every frame.
+pub struct FfmpegStreamDecoder {
+    child: Child,
+    stdout: ChildStdout,
+    width: u32,
+    height: u32,
+    next_frame: u64,
+}
+
+impl FfmpegStreamDecoder {
+    /// Opens a continuous RGBA8 frame stream starting at `start_frame` at `fps`.
+    pub fn spawn(
+        paths: &FfmpegPaths,
+        path: &Path,
+        start_frame: u64,
+        fps: FrameRate,
+        target_width: u32,
+        target_height: u32,
+    ) -> Result<Self, MediaError> {
+        let w = target_width.max(2);
+        let h = target_height.max(2);
+        let start_secs = montage_core::frames_to_secs(start_frame, fps);
+        let ts = format!("{:.6}", start_secs.max(0.0));
+        let vf = format!(
+            "fps={},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0",
+            fps.as_ffmpeg_str()
+        );
+
+        let mut child = Command::new(&paths.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-ss", &ts, "-i"])
+            .arg(path)
+            .args(["-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| MediaError::Process {
+                program: paths.ffmpeg.display().to_string(),
+                source,
+            })?;
+
+        let stdout = child.stdout.take().ok_or_else(|| {
+            MediaError::InvalidArgument("failed to capture ffmpeg decoder stdout".into())
+        })?;
+
+        Ok(Self {
+            child,
+            stdout,
+            width: w,
+            height: h,
+            next_frame: start_frame,
+        })
+    }
+
+    /// Returns the source frame index that the next [`Self::read_next_frame`] call will yield.
+    pub fn next_frame(&self) -> u64 {
+        self.next_frame
+    }
+
+    /// Reads the next sequential RGBA8 frame from the stream.
+    pub fn read_next_frame(&mut self) -> Result<DecodedFrame, MediaError> {
+        let bytes = (self.width as usize) * (self.height as usize) * 4;
+        let mut rgba = vec![0u8; bytes];
+        self.stdout
+            .read_exact(&mut rgba)
+            .map_err(|source| MediaError::Process {
+                program: "ffmpeg-stream".into(),
+                source,
+            })?;
+        self.next_frame += 1;
+        Ok(DecodedFrame {
+            width: self.width,
+            height: self.height,
+            rgba,
+        })
+    }
+}
+
+impl Drop for FfmpegStreamDecoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

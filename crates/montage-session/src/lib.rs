@@ -7,5 +7,7 @@ pub mod session;
 
 pub use command::{CommandOutcome, EditCommand};
 pub use error::SessionError;
-pub use render::{AudioPlayback, ExportOptions, ExportReport, RenderEngine};
+pub use render::{
+    AudioAnalysis, AudioPlayback, AudioSegment, ExportOptions, ExportReport, RenderEngine,
+};
 pub use session::Session;

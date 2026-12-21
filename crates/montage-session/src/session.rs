@@ -487,6 +487,113 @@ fn apply_to_project(
             }
             outcome.clip_id = Some(clip_id);
         }
+        EditCommand::CutRange {
+            start_frame,
+            end_frame,
+            ripple,
+            track_ids,
+        } => {
+            if end_frame <= start_frame {
+                return Err(CoreError::InvalidOperation(
+                    "end_frame must be greater than start_frame".into(),
+                )
+                .into());
+            }
+            let cut_len = end_frame - start_frame;
+
+            for track in &mut project.tracks {
+                if track.locked {
+                    continue;
+                }
+                if let Some(ref filter) = track_ids
+                    && !filter.contains(&track.id)
+                {
+                    continue;
+                }
+
+                let mut next_clips = Vec::with_capacity(track.clips.len() + 2);
+                for clip in track.clips.drain(..) {
+                    let c_start = clip.start_frame;
+                    let c_end = clip.end_frame();
+
+                    if c_end <= start_frame {
+                        // Entirely before the cut.
+                        next_clips.push(clip);
+                    } else if c_start >= end_frame {
+                        // Entirely after the cut.
+                        let mut shifted = clip;
+                        if ripple {
+                            shifted.start_frame = shifted.start_frame.saturating_sub(cut_len);
+                        }
+                        next_clips.push(shifted);
+                    } else if c_start >= start_frame && c_end <= end_frame {
+                        // Entirely inside the cut -> remove.
+                    } else if c_start < start_frame && c_end > end_frame {
+                        // Clip spans the entire cut -> split into left and right pieces.
+                        let left_dur = start_frame - c_start;
+                        let right_dur = c_end - end_frame;
+                        let right_offset_in_clip = end_frame - c_start;
+
+                        let mut left = clip.clone();
+                        left.duration_frames = left_dur;
+
+                        let mut right = clip;
+                        right.id = ClipId::new();
+                        right.name = format!("{} (2)", right.name);
+                        right.start_frame = if ripple { start_frame } else { end_frame };
+                        right.duration_frames = right_dur;
+                        if let ClipSource::Media {
+                            source_in_frame, ..
+                        } = &mut right.source
+                        {
+                            *source_in_frame = source_in_frame.saturating_add(right_offset_in_clip);
+                        }
+
+                        next_clips.push(left);
+                        next_clips.push(right);
+                    } else if c_start < start_frame {
+                        // Overlaps the start of the cut -> trim right edge.
+                        let mut trimmed = clip;
+                        trimmed.duration_frames = start_frame - c_start;
+                        next_clips.push(trimmed);
+                    } else {
+                        // Overlaps the end of the cut -> trim left edge.
+                        let trim_amt = end_frame - c_start;
+                        let mut trimmed = clip;
+                        trimmed.start_frame = if ripple { start_frame } else { end_frame };
+                        trimmed.duration_frames = c_end - end_frame;
+                        if let ClipSource::Media {
+                            source_in_frame, ..
+                        } = &mut trimmed.source
+                        {
+                            *source_in_frame = source_in_frame.saturating_add(trim_amt);
+                        }
+                        next_clips.push(trimmed);
+                    }
+                }
+                next_clips.sort_by_key(|c| c.start_frame);
+                track.clips = next_clips;
+            }
+        }
+        EditCommand::AddBatchClips { track_id, clips } => {
+            let track = project
+                .track_mut(&track_id)
+                .ok_or_else(|| CoreError::TrackNotFound(track_id.to_string()))?;
+            if track.locked {
+                return Err(CoreError::InvalidOperation("track is locked".into()).into());
+            }
+            for clip in clips {
+                if clip.duration_frames == 0 {
+                    continue;
+                }
+                if outcome.clip_id.is_none() {
+                    outcome.clip_id = Some(clip.id.clone());
+                }
+                track.clips.push(clip);
+            }
+            track.clips.sort_by_key(|c| c.start_frame);
+            outcome.track_id = Some(track_id);
+        }
     }
 
     Ok(outcome)

@@ -126,6 +126,24 @@ pub enum EditCommand {
         /// New text overlay settings.
         text: TextOverlay,
     },
+    /// Cut a timeline range `[start_frame, end_frame)` across tracks, optionally rippling later clips left.
+    CutRange {
+        /// Inclusive start frame of the cut.
+        start_frame: u64,
+        /// Exclusive end frame of the cut.
+        end_frame: u64,
+        /// When `true`, shifts subsequent clips left to close the gap.
+        ripple: bool,
+        /// Optional subset of tracks (`None` applies to all unlocked tracks).
+        track_ids: Option<Vec<TrackId>>,
+    },
+    /// Insert multiple clips onto a track as a single Undo step (used for batch subtitles).
+    AddBatchClips {
+        /// Target track ID.
+        track_id: TrackId,
+        /// Clips to insert.
+        clips: Vec<Clip>,
+    },
 }
 
 impl EditCommand {
@@ -149,6 +167,8 @@ impl EditCommand {
             Self::UpdateClipVideoFade { .. } => "Update fade",
             Self::UpdateClipAudio { .. } => "Update audio",
             Self::UpdateClipText { .. } => "Update text overlay",
+            Self::CutRange { .. } => "Cut timeline range",
+            Self::AddBatchClips { .. } => "Add clips",
         }
     }
 }

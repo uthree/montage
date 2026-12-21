@@ -14,6 +14,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "live_context",
     "preview_frame",
     "contact_sheet",
+    "analyze_audio",
 ];
 
 /// Undo-reversible live editing tools.
@@ -22,10 +23,12 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "set_track_flags",
     "add_media_clip",
     "add_text_clip",
+    "add_subtitles",
     "add_color_clip",
     "move_clip",
     "trim_clip",
     "split_clip",
+    "cut_range",
     "delete_clip",
     "set_clip_transform",
     "set_clip_color",

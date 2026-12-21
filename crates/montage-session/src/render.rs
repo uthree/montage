@@ -12,8 +12,8 @@ use montage_core::{
 };
 use montage_gpu::{GpuCompositor, LayerFit, RenderLayer, TextRasterizer};
 use montage_media::{
-    DecodedFrame, FfmpegDecoder, FfmpegEncoder, FfmpegPaths, MediaDecoder, VideoEncoder,
-    detect_encoders, discover_ffmpeg, probe_media,
+    DecodedFrame, FfmpegDecoder, FfmpegEncoder, FfmpegPaths, FfmpegStreamDecoder, MediaDecoder,
+    VideoEncoder, detect_encoders, discover_ffmpeg, probe_media,
 };
 
 use crate::error::SessionError;
@@ -29,6 +29,28 @@ pub struct ExportOptions {
     pub height: Option<u32>,
     /// Optional encoder override (defaults to the best detected encoder).
     pub encoder: Option<VideoEncoder>,
+}
+
+/// A detected speech or silence interval in seconds.
+#[derive(Debug, Clone)]
+pub struct AudioSegment {
+    /// Segment start time in seconds.
+    pub start_secs: f64,
+    /// Segment end time in seconds.
+    pub end_secs: f64,
+    /// Average RMS level in dBFS.
+    pub rms_db: f32,
+}
+
+/// Summary of silence and speech intervals for an audio-bearing asset.
+#[derive(Debug, Clone)]
+pub struct AudioAnalysis {
+    /// Total duration analyzed in seconds.
+    pub duration_secs: f64,
+    /// Detected silence intervals longer than the requested minimum.
+    pub silence_segments: Vec<AudioSegment>,
+    /// Detected active/speech intervals.
+    pub active_segments: Vec<AudioSegment>,
 }
 
 /// Summary returned after a completed video export.
@@ -56,6 +78,7 @@ pub struct RenderEngine {
     still_cache: HashMap<AssetId, DecodedFrame>,
     video_cache: HashMap<(AssetId, u64, u32, u32), DecodedFrame>,
     video_cache_order: VecDeque<(AssetId, u64, u32, u32)>,
+    stream_decoders: HashMap<(AssetId, u32, u32), FfmpegStreamDecoder>,
     audio_pcm_cache: HashMap<(AssetId, u32), Vec<f32>>,
 }
 
@@ -76,6 +99,7 @@ impl RenderEngine {
             still_cache: HashMap::new(),
             video_cache: HashMap::new(),
             video_cache_order: VecDeque::new(),
+            stream_decoders: HashMap::new(),
             audio_pcm_cache: HashMap::new(),
         }
     }
@@ -85,7 +109,111 @@ impl RenderEngine {
         self.still_cache.clear();
         self.video_cache.clear();
         self.video_cache_order.clear();
+        self.stream_decoders.clear();
         self.audio_pcm_cache.clear();
+    }
+
+    /// Analyzes an asset's audio track for silence and active speech segments (for AI rough cuts).
+    pub fn analyze_asset_audio(
+        &mut self,
+        project: &Project,
+        asset_id: &AssetId,
+        silence_threshold_db: f32,
+        min_silence_secs: f64,
+    ) -> Result<AudioAnalysis, SessionError> {
+        let asset = project
+            .asset(asset_id)
+            .ok_or_else(|| SessionError::Media(format!("asset not found: {asset_id}")))?
+            .clone();
+        if !asset.has_audio {
+            return Err(SessionError::Audio("asset has no audio stream".into()));
+        }
+        let sample_rate = 16_000u32;
+        let key = (asset_id.clone(), sample_rate);
+        if !self.audio_pcm_cache.contains_key(&key) {
+            let decoder = FfmpegDecoder::new(self.ffmpeg_paths.clone());
+            let pcm = decoder
+                .decode_audio_pcm(&asset.path, sample_rate)
+                .map_err(|e| SessionError::Media(e.to_string()))?;
+            self.audio_pcm_cache.insert(key.clone(), pcm);
+        }
+        let pcm = self
+            .audio_pcm_cache
+            .get(&key)
+            .ok_or_else(|| SessionError::Audio("failed to decode audio".into()))?;
+
+        let stereo_frames = pcm.len() / 2;
+        let duration_secs = stereo_frames as f64 / f64::from(sample_rate);
+        let win_frames = (sample_rate as usize / 20).max(1); // 50ms windows
+        let win_secs = win_frames as f64 / f64::from(sample_rate);
+
+        let mut silence_segments = Vec::new();
+        let mut active_segments = Vec::new();
+        let mut cur_silent: Option<(f64, f64, f64, usize)> = None;
+        let mut cur_active: Option<(f64, f64, f64, usize)> = None;
+
+        let flush = |seg: Option<(f64, f64, f64, usize)>,
+                     min_len: f64,
+                     out: &mut Vec<AudioSegment>| {
+            if let Some((s, e, sum_db, cnt)) = seg
+                && (e - s) >= min_len
+            {
+                out.push(AudioSegment {
+                    start_secs: s,
+                    end_secs: e,
+                    rms_db: (sum_db / cnt.max(1) as f64) as f32,
+                });
+            }
+        };
+
+        let mut offset = 0usize;
+        while offset < stereo_frames {
+            let end = (offset + win_frames).min(stereo_frames);
+            let mut sum_sq = 0.0_f64;
+            let count = (end - offset) * 2;
+            for &s in &pcm[(offset * 2)..(end * 2)] {
+                sum_sq += f64::from(s) * f64::from(s);
+            }
+            let rms = (sum_sq / count.max(1) as f64).sqrt();
+            let db = if rms > 1e-6 {
+                (20.0 * rms.log10()) as f32
+            } else {
+                -120.0
+            };
+            let t0 = offset as f64 / f64::from(sample_rate);
+            let t1 = (t0 + win_secs).min(duration_secs);
+
+            if db <= silence_threshold_db {
+                flush(cur_active.take(), 0.05, &mut active_segments);
+                match &mut cur_silent {
+                    Some((_, e, sum_db, cnt)) => {
+                        *e = t1;
+                        *sum_db += f64::from(db);
+                        *cnt += 1;
+                    }
+                    None => cur_silent = Some((t0, t1, f64::from(db), 1)),
+                }
+            } else {
+                flush(cur_silent.take(), min_silence_secs, &mut silence_segments);
+                match &mut cur_active {
+                    Some((_, e, sum_db, cnt)) => {
+                        *e = t1;
+                        *sum_db += f64::from(db);
+                        *cnt += 1;
+                    }
+                    None => cur_active = Some((t0, t1, f64::from(db), 1)),
+                }
+            }
+            offset = end;
+        }
+        flush(cur_silent.take(), min_silence_secs, &mut silence_segments);
+        flush(cur_active.take(), 0.05, &mut active_segments);
+
+        Ok(AudioAnalysis {
+            duration_secs,
+            silence_segments,
+            active_segments,
+        })
     }
 
     /// Mixes all audible clips in `project` at `sample_rate`, caching per-asset decoded PCM.
@@ -254,10 +382,41 @@ impl RenderEngine {
                                 let source_frame = source_in_frame + (frame - clip.start_frame);
                                 let cache_key = (asset_id.clone(), source_frame, width, height);
                                 if !self.video_cache.contains_key(&cache_key) {
-                                    let ts = frames_to_secs(source_frame, fps);
-                                    if let Ok(decoded) =
-                                        decoder.decode_video_frame(&asset.path, ts, width, height)
-                                    {
+                                    let decoded = if let Some(paths) = &self.ffmpeg_paths {
+                                        let stream_key = (asset_id.clone(), width, height);
+                                        let needs_spawn = self
+                                            .stream_decoders
+                                            .get(&stream_key)
+                                            .map(|s| s.next_frame() != source_frame)
+                                            .unwrap_or(true);
+                                        if needs_spawn {
+                                            self.stream_decoders.remove(&stream_key);
+                                            if let Ok(s) = FfmpegStreamDecoder::spawn(
+                                                paths,
+                                                &asset.path,
+                                                source_frame,
+                                                fps,
+                                                width,
+                                                height,
+                                            ) {
+                                                self.stream_decoders.insert(stream_key.clone(), s);
+                                            }
+                                        }
+                                        self.stream_decoders
+                                            .get_mut(&stream_key)
+                                            .and_then(|s| s.read_next_frame().ok())
+                                            .or_else(|| {
+                                                self.stream_decoders.remove(&stream_key);
+                                                let ts = frames_to_secs(source_frame, fps);
+                                                decoder
+                                                    .decode_video_frame(&asset.path, ts, width, height)
+                                                    .ok()
+                                            })
+                                    } else {
+                                        None
+                                    };
+
+                                    if let Some(decoded) = decoded {
                                         if self.video_cache_order.len() >= MAX_VIDEO_FRAME_CACHE
                                             && let Some(oldest) = self.video_cache_order.pop_front()
                                         {

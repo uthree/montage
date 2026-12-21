@@ -5,7 +5,7 @@ pub mod error;
 pub mod ffmpeg;
 pub mod probe;
 
-pub use decode::{DecodedFrame, FfmpegDecoder, MediaDecoder};
+pub use decode::{DecodedFrame, FfmpegDecoder, FfmpegStreamDecoder, MediaDecoder};
 pub use error::MediaError;
 pub use ffmpeg::{
     FfmpegEncoder, FfmpegPaths, VideoEncoder, detect_encoders, discover_ffmpeg, install_command,
