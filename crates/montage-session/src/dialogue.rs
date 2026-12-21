@@ -1,0 +1,281 @@
+//! YMM-style dialogue synthesis and automatic voice + subtitle + portrait placement.
+
+use std::path::PathBuf;
+
+use montage_core::{
+    AssetId, AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, MediaAsset,
+    MediaKind, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, secs_to_frames,
+};
+use montage_tts::{TtsBackend, TtsParams, TtsSpeaker, VoicevoxClient};
+
+use crate::command::EditCommand;
+use crate::error::SessionError;
+use crate::render::RenderEngine;
+use crate::session::Session;
+
+/// Request to synthesize one character dialogue line and place it on the timeline.
+#[derive(Debug, Clone)]
+pub struct DialogueLineRequest {
+    /// Character ID or exact character name (e.g., `"ずんだもん"`).
+    pub character: String,
+    /// Spoken line text (also displayed as subtitle).
+    pub text: String,
+    /// Optional explicit start frame; `None` appends after the last clip on the Voice track (plus `gap_secs`).
+    pub start_frame: Option<u64>,
+    /// Gap inserted before an auto-appended line in seconds (e.g., `0.2`).
+    pub gap_secs: f64,
+}
+
+/// Summary of a synthesized and placed dialogue line.
+#[derive(Debug, Clone)]
+pub struct DialoguePlacement {
+    /// Character name used.
+    pub character_name: String,
+    /// Start frame on the timeline.
+    pub start_frame: u64,
+    /// Exclusive end frame on the timeline.
+    pub end_frame: u64,
+    /// Duration in sequence frames.
+    pub duration_frames: u64,
+    /// Exact audio duration in seconds.
+    pub duration_secs: f64,
+    /// Created audio clip ID.
+    pub voice_clip_id: ClipId,
+    /// Created subtitle clip ID.
+    pub subtitle_clip_id: ClipId,
+    /// Created portrait clip ID, if the character has a portrait image.
+    pub portrait_clip_id: Option<ClipId>,
+    /// Path where the synthesized WAV file was saved.
+    pub wav_path: PathBuf,
+}
+
+/// Queries the project's configured VOICEVOX Engine for version and available speakers.
+pub fn list_voicevox_speakers(project_url: &str) -> Result<(String, Vec<TtsSpeaker>), SessionError> {
+    let client = VoicevoxClient::new(project_url);
+    let version = client
+        .version()
+        .map_err(|e| SessionError::Audio(e.to_string()))?;
+    let speakers = client
+        .list_speakers()
+        .map_err(|e| SessionError::Audio(e.to_string()))?;
+    Ok((version, speakers))
+}
+
+/// Synthesizes one dialogue line with VOICEVOX and places voice, subtitle, and optional portrait clips together.
+pub fn synthesize_and_place_dialogue(
+    session: &mut Session,
+    renderer: &mut RenderEngine,
+    req: &DialogueLineRequest,
+) -> Result<DialoguePlacement, SessionError> {
+    let character = session
+        .project()
+        .find_character(&req.character)
+        .ok_or_else(|| {
+            SessionError::Media(format!(
+                "character not found: '{}'. Register it with add_character or use a preset.",
+                req.character
+            ))
+        })?
+        .clone();
+
+    let client = VoicevoxClient::new(session.project().voicevox_url.clone());
+    let params = TtsParams {
+        speed_scale: character.speed_scale,
+        pitch_scale: character.pitch_scale,
+        intonation_scale: character.intonation_scale,
+        volume_scale: character.volume_scale,
+    };
+    let synth = client
+        .synthesize(&req.text, character.speaker_id, &params)
+        .map_err(|e| SessionError::Audio(e.to_string()))?;
+
+    // Persist WAV alongside the project (or in a dedicated temp folder for unsaved projects).
+    let voices_dir = session
+        .project_path()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("voices"))
+        .unwrap_or_else(|| std::env::temp_dir().join("montage-voices"));
+    std::fs::create_dir_all(&voices_dir)
+        .map_err(|e| SessionError::Audio(format!("failed to create voices dir: {e}")))?;
+
+    let asset_id = AssetId::new();
+    let wav_path = voices_dir.join(format!("voice-{}.wav", asset_id.as_str()));
+    std::fs::write(&wav_path, &synth.wav_bytes)
+        .map_err(|e| SessionError::Audio(format!("failed to write synthesized WAV: {e}")))?;
+
+    let preview_label: String = req.text.chars().take(16).collect();
+    let voice_asset = MediaAsset {
+        id: asset_id.clone(),
+        name: format!("{}: {}", character.name, preview_label),
+        path: wav_path.clone(),
+        kind: MediaKind::Audio,
+        width: None,
+        height: None,
+        fps: None,
+        duration_secs: synth.duration_secs,
+        has_audio: true,
+        sample_rate: Some(synth.sample_rate),
+        channels: Some(synth.channels),
+    };
+
+    let voice_track_id = ensure_track(session, TrackKind::Audio, "Voice")?;
+    let subtitle_track_id = ensure_track(session, TrackKind::Video, "Subtitles")?;
+
+    let fps = session.project().canvas.fps;
+    let duration_frames = secs_to_frames(synth.duration_secs, fps).max(1);
+    let gap_frames = secs_to_frames(req.gap_secs.max(0.0), fps);
+
+    let start_frame = match req.start_frame {
+        Some(f) => f,
+        None => {
+            let last_end = session
+                .project()
+                .track(&voice_track_id)
+                .and_then(|t| t.clips.iter().map(Clip::end_frame).max());
+            match last_end {
+                Some(end) => end.saturating_add(gap_frames),
+                None => session.playhead_frame(),
+            }
+        }
+    };
+
+    let voice_clip_id = ClipId::new();
+    let voice_clip = Clip {
+        id: voice_clip_id.clone(),
+        name: format!("{}: {}", character.name, preview_label),
+        source: ClipSource::Media {
+            asset_id,
+            source_in_frame: 0,
+        },
+        start_frame,
+        duration_frames,
+        transform: Transform2D::default(),
+        color: ColorGrade::default(),
+        video_fade: FadeEnvelope::default(),
+        audio: AudioParams::default(),
+    };
+
+    let canvas_h = session.project().canvas.height as f32;
+    let subtitle_clip_id = ClipId::new();
+    let subtitle_clip = Clip {
+        id: subtitle_clip_id.clone(),
+        name: format!("[{}] {}", character.name, preview_label),
+        source: ClipSource::Text(TextOverlay {
+            text: req.text.clone(),
+            font_family: None,
+            font_size: character.font_size,
+            color: character.subtitle_color,
+            background_color: character.subtitle_bg_color,
+            align: TextAlign::Center,
+            line_height: 1.3,
+            box_width: None,
+        }),
+        start_frame,
+        duration_frames,
+        transform: Transform2D {
+            y: canvas_h * 0.36,
+            ..Transform2D::default()
+        },
+        color: ColorGrade::default(),
+        video_fade: FadeEnvelope::default(),
+        audio: AudioParams::default(),
+    };
+
+    // Optional standing portrait clip if the character has a valid portrait image path.
+    let mut portrait_asset = None;
+    let mut portrait_track_id = None;
+    let mut portrait_clip = None;
+    let mut portrait_clip_id = None;
+
+    if let Some(ref p_path) = character.portrait_path
+        && p_path.is_file()
+    {
+        let existing_id = session
+            .project()
+            .assets
+            .iter()
+            .find(|a| &a.path == p_path)
+            .map(|a| a.id.clone());
+
+        let p_asset_id = if let Some(id) = existing_id {
+            id
+        } else {
+            let probed = renderer.probe_asset(p_path)?;
+            let id = probed.id.clone();
+            portrait_asset = Some(probed);
+            id
+        };
+
+        let p_tid = ensure_track(session, TrackKind::Video, "Portraits")?;
+        let p_cid = ClipId::new();
+        portrait_clip_id = Some(p_cid.clone());
+        portrait_track_id = Some(p_tid);
+        portrait_clip = Some(Clip {
+            id: p_cid,
+            name: format!("Portrait: {}", character.name),
+            source: ClipSource::Media {
+                asset_id: p_asset_id,
+                source_in_frame: 0,
+            },
+            start_frame,
+            duration_frames,
+            transform: Transform2D {
+                x: character.portrait_x,
+                y: character.portrait_y,
+                scale_x: character.portrait_scale,
+                scale_y: character.portrait_scale,
+                rotation_deg: 0.0,
+                opacity: 1.0,
+            },
+            color: ColorGrade::default(),
+            video_fade: FadeEnvelope::default(),
+            audio: AudioParams::default(),
+        });
+    }
+
+    session.apply(EditCommand::PlaceDialogueLine(Box::new(
+        crate::command::PlaceDialoguePayload {
+            voice_asset,
+            voice_track_id,
+            voice_clip,
+            subtitle_track_id,
+            subtitle_clip,
+            portrait_asset,
+            portrait_track_id,
+            portrait_clip,
+        },
+    )))?;
+
+    Ok(DialoguePlacement {
+        character_name: character.name,
+        start_frame,
+        end_frame: start_frame + duration_frames,
+        duration_frames,
+        duration_secs: synth.duration_secs,
+        voice_clip_id,
+        subtitle_clip_id,
+        portrait_clip_id,
+        wav_path,
+    })
+}
+
+fn ensure_track(
+    session: &mut Session,
+    kind: TrackKind,
+    name: &str,
+) -> Result<TrackId, SessionError> {
+    if let Some(existing) = session
+        .project()
+        .tracks
+        .iter()
+        .find(|t| t.kind == kind && t.name == name)
+    {
+        return Ok(existing.id.clone());
+    }
+    let out = session.apply(EditCommand::AddTrack {
+        kind,
+        name: name.to_string(),
+    })?;
+    out.track_id
+        .ok_or_else(|| SessionError::Media(format!("failed to create track '{name}'")))
+}

@@ -20,6 +20,7 @@ montage-gpu = { path = "crates/montage-gpu", version = "0.1.0" }
 montage-audio = { path = "crates/montage-audio", version = "0.1.0" }
 montage-io = { path = "crates/montage-io", version = "0.1.0" }
 montage-i18n = { path = "crates/montage-i18n", version = "0.1.0" }
+montage-tts = { path = "crates/montage-tts", version = "0.1.0" }
 montage-session = { path = "crates/montage-session", version = "0.1.0" }
 montage-toolbox = { path = "crates/montage-toolbox", version = "0.1.0" }
 
@@ -55,6 +56,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 tempfile = "3"
 thiserror = "2.0"
+ureq = { version = "3", features = ["json"] }
+url = "2.5"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 # MCP server runtime (isolated inside `montage-mcp`).

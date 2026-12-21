@@ -60,6 +60,7 @@ macro_rules! define_id {
 define_id!(AssetId, "Unique identifier for an imported media asset.");
 define_id!(TrackId, "Unique identifier for a timeline track.");
 define_id!(ClipId, "Unique identifier for a clip placed on a track.");
+define_id!(CharacterId, "Unique identifier for a YMM-style voice/subtitle character.");
 
 /// Media category of an imported asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -385,6 +386,86 @@ impl Track {
     }
 }
 
+/// Default VOICEVOX Engine URL stored in projects.
+pub fn default_voicevox_url() -> String {
+    "http://127.0.0.1:50021".to_string()
+}
+
+/// YMM-style character profile pairing a VOICEVOX speaker, subtitle styling, and optional standing portrait.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Character {
+    /// Unique character identifier.
+    pub id: CharacterId,
+    /// Display name (e.g., "ずんだもん", "四国めたん").
+    pub name: String,
+    /// VOICEVOX Engine speaker/style ID.
+    pub speaker_id: u32,
+    /// Speech rate multiplier (`1.0` = normal).
+    pub speed_scale: f32,
+    /// Pitch shift (`0.0` = neutral).
+    pub pitch_scale: f32,
+    /// Intonation strength (`1.0` = normal).
+    pub intonation_scale: f32,
+    /// Voice volume multiplier (`1.0` = normal).
+    pub volume_scale: f32,
+    /// Subtitle text color RGBA in `0.0..=1.0`.
+    pub subtitle_color: [f32; 4],
+    /// Optional subtitle backdrop plate color RGBA.
+    pub subtitle_bg_color: Option<[f32; 4]>,
+    /// Subtitle font size in canvas pixels.
+    pub font_size: f32,
+    /// Optional standing character portrait image path (PNG/WebP with alpha).
+    pub portrait_path: Option<PathBuf>,
+    /// Portrait horizontal offset from canvas center in pixels.
+    pub portrait_x: f32,
+    /// Portrait vertical offset from canvas center in pixels.
+    pub portrait_y: f32,
+    /// Portrait scale multiplier.
+    pub portrait_scale: f32,
+}
+
+impl Character {
+    /// Creates a starter Zundamon character profile (VOICEVOX style ID 3).
+    pub fn zundamon() -> Self {
+        Self {
+            id: CharacterId::new(),
+            name: "ずんだもん".to_string(),
+            speaker_id: 3,
+            speed_scale: 1.0,
+            pitch_scale: 0.0,
+            intonation_scale: 1.0,
+            volume_scale: 1.0,
+            subtitle_color: [0.76, 1.0, 0.72, 1.0],
+            subtitle_bg_color: Some([0.05, 0.14, 0.06, 0.72]),
+            font_size: 52.0,
+            portrait_path: None,
+            portrait_x: 560.0,
+            portrait_y: 180.0,
+            portrait_scale: 0.7,
+        }
+    }
+
+    /// Creates a starter Shikoku Metan character profile (VOICEVOX style ID 2).
+    pub fn metan() -> Self {
+        Self {
+            id: CharacterId::new(),
+            name: "四国めたん".to_string(),
+            speaker_id: 2,
+            speed_scale: 1.0,
+            pitch_scale: 0.0,
+            intonation_scale: 1.0,
+            volume_scale: 1.0,
+            subtitle_color: [1.0, 0.80, 0.90, 1.0],
+            subtitle_bg_color: Some([0.16, 0.05, 0.10, 0.72]),
+            font_size: 52.0,
+            portrait_path: None,
+            portrait_x: -560.0,
+            portrait_y: 180.0,
+            portrait_scale: 0.7,
+        }
+    }
+}
+
 /// Root document model serialized to `.montage` files.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
@@ -398,6 +479,12 @@ pub struct Project {
     pub assets: Vec<MediaAsset>,
     /// Ordered list of tracks.
     pub tracks: Vec<Track>,
+    /// YMM-style voice/subtitle character profiles.
+    #[serde(default)]
+    pub characters: Vec<Character>,
+    /// Configured VOICEVOX Engine base URL.
+    #[serde(default = "default_voicevox_url")]
+    pub voicevox_url: String,
 }
 
 impl Project {
@@ -413,7 +500,16 @@ impl Project {
                 Track::new(TrackKind::Video, "V2"),
                 Track::new(TrackKind::Audio, "A1"),
             ],
+            characters: vec![Character::zundamon(), Character::metan()],
+            voicevox_url: default_voicevox_url(),
         }
+    }
+
+    /// Looks up a character profile by ID or exact name.
+    pub fn find_character(&self, id_or_name: &str) -> Option<&Character> {
+        self.characters
+            .iter()
+            .find(|c| c.id.as_str() == id_or_name || c.name == id_or_name)
     }
 
     /// Total timeline duration in frames (the furthest clip end frame).

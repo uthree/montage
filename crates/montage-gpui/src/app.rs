@@ -37,7 +37,8 @@ use montage_core::{
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::install_command;
 use montage_session::{
-    AudioPlayback, EditCommand, ExportOptions, ExportReport, RenderEngine, Session,
+    AudioPlayback, DialogueLineRequest, EditCommand, ExportOptions, ExportReport, RenderEngine,
+    Session, list_voicevox_speakers, synthesize_and_place_dialogue,
 };
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
@@ -51,6 +52,7 @@ const PREVIEW_HEIGHT: u32 = 360;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RightTab {
     Inspector,
+    Dialogue,
     Agent,
 }
 
@@ -108,6 +110,10 @@ pub struct MontageApp {
     text_input: Entity<TextInput>,
     text_input_clip_id: Option<ClipId>,
     _text_sub: gpui::Subscription,
+    dialogue_input: Entity<TextInput>,
+    _dialogue_sub: gpui::Subscription,
+    selected_character_idx: usize,
+    voicevox_status: String,
     terminal_view: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
     bridge: Option<LoopbackServer<LiveRequest, LiveResponse>>,
@@ -208,6 +214,16 @@ impl MontageApp {
             },
         );
 
+        let dialogue_input = cx.new(TextInput::new);
+        let _dialogue_sub = cx.subscribe(
+            &dialogue_input,
+            |this, _input, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Submit) {
+                    this.action_add_dialogue_line(cx);
+                }
+            },
+        );
+
         let app = Self {
             session,
             renderer,
@@ -225,6 +241,10 @@ impl MontageApp {
             text_input,
             text_input_clip_id,
             _text_sub,
+            dialogue_input,
+            _dialogue_sub,
+            selected_character_idx: 0,
+            voicevox_status: "VOICEVOX: http://127.0.0.1:50021".into(),
             terminal_view: None,
             terminal_error: None,
             bridge,
@@ -655,6 +675,92 @@ impl MontageApp {
                 self.status_message = format!("Split clip at frame {at_frame}");
             }
             Err(e) => self.status_message = format!("Split failed: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn action_check_voicevox(&mut self, cx: &mut Context<Self>) {
+        let url = self.session.project().voicevox_url.clone();
+        match list_voicevox_speakers(&url) {
+            Ok((ver, speakers)) => {
+                self.voicevox_status =
+                    format!("VOICEVOX {ver} connected ({} speakers)", speakers.len());
+                self.status_message = self.voicevox_status.clone();
+            }
+            Err(e) => {
+                self.voicevox_status = format!("VOICEVOX offline: {e}");
+                self.status_message = self.voicevox_status.clone();
+            }
+        }
+        cx.notify();
+    }
+
+    fn action_set_character_portrait(&mut self, cx: &mut Context<Self>) {
+        let Some(mut ch) = self
+            .session
+            .project()
+            .characters
+            .get(self.selected_character_idx)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Portrait Image", &["png", "webp", "jpg", "jpeg"])
+            .pick_file()
+        else {
+            return;
+        };
+        ch.portrait_path = Some(path.clone());
+        let name = ch.name.clone();
+        if self
+            .session
+            .apply(EditCommand::UpsertCharacter { character: ch })
+            .is_ok()
+        {
+            self.status_message = format!("Set portrait for {name}: {}", path.display());
+        }
+        cx.notify();
+    }
+
+    fn action_add_dialogue_line(&mut self, cx: &mut Context<Self>) {
+        let text = self.dialogue_input.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(ch) = self
+            .session
+            .project()
+            .characters
+            .get(self.selected_character_idx)
+            .cloned()
+        else {
+            return;
+        };
+        match synthesize_and_place_dialogue(
+            &mut self.session,
+            &mut self.renderer,
+            &DialogueLineRequest {
+                character: ch.name.clone(),
+                text,
+                start_frame: None,
+                gap_secs: 0.25,
+            },
+        ) {
+            Ok(placed) => {
+                self.dialogue_input
+                    .update(cx, |input, cx| input.set_text("", cx));
+                self.session.seek(placed.start_frame);
+                self.session.select_clip(Some(placed.subtitle_clip_id));
+                self.refresh_preview(true);
+                self.status_message = format!(
+                    "Added {} dialogue ({:.2}s)",
+                    placed.character_name, placed.duration_secs
+                );
+            }
+            Err(e) => {
+                self.status_message = format!("VOICEVOX synthesis failed: {e}");
+            }
         }
         cx.notify();
     }
@@ -1414,13 +1520,15 @@ impl MontageApp {
     fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected_idx = match self.right_tab {
             RightTab::Inspector => 0,
-            RightTab::Agent => 1,
+            RightTab::Dialogue => 1,
+            RightTab::Agent => 2,
         };
         let tab_entity = cx.entity().clone();
         let tabs = SegmentedControl::new(
             "right-panel-tabs",
             [
                 Segment::label(self.tr(Key::PanelsInspector)),
+                Segment::label(self.tr(Key::PanelsDialogue)),
                 Segment::label(self.tr(Key::PanelsAgent)),
             ],
             selected_idx,
@@ -1428,10 +1536,10 @@ impl MontageApp {
         .size(ControlSize::Small)
         .on_select(move |&idx, _, cx| {
             tab_entity.update(cx, |this, cx| {
-                this.right_tab = if idx == 0 {
-                    RightTab::Inspector
-                } else {
-                    RightTab::Agent
+                this.right_tab = match idx {
+                    0 => RightTab::Inspector,
+                    1 => RightTab::Dialogue,
+                    _ => RightTab::Agent,
                 };
                 cx.notify();
             });
@@ -1443,6 +1551,12 @@ impl MontageApp {
                 .size_full()
                 .overflow_y_scroll()
                 .child(self.render_inspector_body(cx))
+                .into_any_element(),
+            RightTab::Dialogue => div()
+                .id("dialogue-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(self.render_dialogue_body(cx))
                 .into_any_element(),
             RightTab::Agent => self.render_agent_body(cx).into_any_element(),
         };
@@ -1778,6 +1892,108 @@ impl MontageApp {
         }
 
         col
+    }
+
+    fn render_dialogue_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let characters = &self.session.project().characters;
+        let selected_idx = self
+            .selected_character_idx
+            .min(characters.len().saturating_sub(1));
+
+        let mut char_btns = div().w_full().min_w(px(0.)).flex().flex_wrap().gap(px(6.));
+        for (i, ch) in characters.iter().enumerate() {
+            char_btns = char_btns.child(
+                Button::new(("char-sel", i), format!("{} (#{})", ch.name, ch.speaker_id))
+                    .variant(if i == selected_idx {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .size(ControlSize::Small)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_character_idx = i;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let portrait_info = characters
+            .get(selected_idx)
+            .and_then(|c| c.portrait_path.as_ref())
+            .map(|p| format!("Portrait: {}", p.file_name().unwrap_or_default().to_string_lossy()))
+            .unwrap_or_else(|| "Portrait: None".into());
+
+        div()
+            .w_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(SectionHeader::new("VOICEVOX Engine"))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_xs()
+                            .text_color(theme.colors.text_muted)
+                            .child(self.voicevox_status.clone()),
+                    )
+                    .child(
+                        Button::new("btn-vv-check", "Check")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_check_voicevox(cx))),
+                    ),
+            )
+            .child(SectionHeader::new("Character"))
+            .child(char_btns)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        Label::new(portrait_info)
+                            .size(TextSize::XSmall)
+                            .color(TextColor::Muted),
+                    )
+                    .child(
+                        Button::new("btn-portrait", "Set Portrait")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.action_set_character_portrait(cx)),
+                            ),
+                    ),
+            )
+            .child(SectionHeader::new("Dialogue Line (Enter to synthesize)"))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(theme.shape.radius_sm)
+                    .bg(theme.colors.background)
+                    .border_1()
+                    .border_color(theme.colors.border)
+                    .child(self.dialogue_input.clone()),
+            )
+            .child(
+                Button::new("btn-add-dialogue", "Synthesize & Add Line")
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| this.action_add_dialogue_line(cx))),
+            )
     }
 
     fn render_agent_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2246,7 +2462,13 @@ impl MontageApp {
                     .child(div().w(px(200.)).flex_shrink_0())
                     .child(ruler),
             )
-            .child(div().flex_1().overflow_hidden().child(tracks_col))
+            .child(
+                div()
+                    .id("tracks-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(tracks_col),
+            )
     }
 }
 

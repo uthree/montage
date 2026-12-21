@@ -15,6 +15,8 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "preview_frame",
     "contact_sheet",
     "analyze_audio",
+    "voicevox_speakers",
+    "list_characters",
 ];
 
 /// Undo-reversible live editing tools.
@@ -25,6 +27,9 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "add_text_clip",
     "add_subtitles",
     "add_color_clip",
+    "add_character",
+    "add_dialogue",
+    "add_dialogue_script",
     "move_clip",
     "trim_clip",
     "split_clip",

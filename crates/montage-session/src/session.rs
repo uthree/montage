@@ -594,6 +594,67 @@ fn apply_to_project(
             track.clips.sort_by_key(|c| c.start_frame);
             outcome.track_id = Some(track_id);
         }
+        EditCommand::UpsertCharacter { character } => {
+            if let Some(existing) = project
+                .characters
+                .iter_mut()
+                .find(|c| c.id == character.id || c.name == character.name)
+            {
+                *existing = character;
+            } else {
+                project.characters.push(character);
+            }
+        }
+        EditCommand::RemoveCharacter { character_id } => {
+            project.characters.retain(|c| c.id != character_id);
+        }
+        EditCommand::SetVoicevoxUrl { url } => {
+            project.voicevox_url = url;
+        }
+        EditCommand::PlaceDialogueLine(payload) => {
+            let crate::command::PlaceDialoguePayload {
+                voice_asset,
+                voice_track_id,
+                voice_clip,
+                subtitle_track_id,
+                subtitle_clip,
+                portrait_asset,
+                portrait_track_id,
+                portrait_clip,
+            } = *payload;
+            outcome.asset_id = Some(voice_asset.id.clone());
+            outcome.clip_id = Some(subtitle_clip.id.clone());
+            outcome.secondary_clip_id = Some(voice_clip.id.clone());
+            project.assets.push(voice_asset);
+
+            if let Some(p_asset) = portrait_asset
+                && project.asset(&p_asset.id).is_none()
+            {
+                project.assets.push(p_asset);
+            }
+
+            {
+                let v_track = project
+                    .track_mut(&voice_track_id)
+                    .ok_or_else(|| CoreError::TrackNotFound(voice_track_id.to_string()))?;
+                v_track.clips.push(voice_clip);
+                v_track.clips.sort_by_key(|c| c.start_frame);
+            }
+            {
+                let s_track = project
+                    .track_mut(&subtitle_track_id)
+                    .ok_or_else(|| CoreError::TrackNotFound(subtitle_track_id.to_string()))?;
+                s_track.clips.push(subtitle_clip);
+                s_track.clips.sort_by_key(|c| c.start_frame);
+            }
+            if let (Some(p_tid), Some(p_clip)) = (portrait_track_id, portrait_clip) {
+                let p_track = project
+                    .track_mut(&p_tid)
+                    .ok_or_else(|| CoreError::TrackNotFound(p_tid.to_string()))?;
+                p_track.clips.push(p_clip);
+                p_track.clips.sort_by_key(|c| c.start_frame);
+            }
+        }
     }
 
     Ok(outcome)

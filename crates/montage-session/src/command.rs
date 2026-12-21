@@ -1,8 +1,8 @@
 //! Undoable edit commands for [`crate::Session`].
 
 use montage_core::{
-    AssetId, AudioParams, CanvasSettings, Clip, ClipId, ColorGrade, FadeEnvelope, MediaAsset,
-    TextOverlay, TrackId, TrackKind, Transform2D,
+    AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipId, ColorGrade,
+    FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind, Transform2D,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
@@ -144,6 +144,44 @@ pub enum EditCommand {
         /// Clips to insert.
         clips: Vec<Clip>,
     },
+    /// Add or update a YMM-style character profile.
+    UpsertCharacter {
+        /// Character definition.
+        character: Character,
+    },
+    /// Remove a character profile.
+    RemoveCharacter {
+        /// Target character ID.
+        character_id: CharacterId,
+    },
+    /// Update the VOICEVOX Engine URL stored in the project.
+    SetVoicevoxUrl {
+        /// New base URL (e.g., `"http://127.0.0.1:50021"`).
+        url: String,
+    },
+    /// Atomically place a synthesized dialogue line (voice asset/clip + subtitle clip + optional portrait) as one Undo step.
+    PlaceDialogueLine(Box<PlaceDialoguePayload>),
+}
+
+/// Boxed payload for [`EditCommand::PlaceDialogueLine`] to keep [`EditCommand`] compact.
+#[derive(Debug, Clone)]
+pub struct PlaceDialoguePayload {
+    /// Synthesized WAV media asset.
+    pub voice_asset: MediaAsset,
+    /// Target audio track ID.
+    pub voice_track_id: TrackId,
+    /// Audio clip for the voice.
+    pub voice_clip: Clip,
+    /// Target subtitle video track ID.
+    pub subtitle_track_id: TrackId,
+    /// Text overlay clip for the subtitle.
+    pub subtitle_clip: Clip,
+    /// Optional portrait image asset to register if not already present.
+    pub portrait_asset: Option<MediaAsset>,
+    /// Optional video track ID for the standing portrait.
+    pub portrait_track_id: Option<TrackId>,
+    /// Optional standing portrait clip.
+    pub portrait_clip: Option<Clip>,
 }
 
 impl EditCommand {
@@ -169,6 +207,10 @@ impl EditCommand {
             Self::UpdateClipText { .. } => "Update text overlay",
             Self::CutRange { .. } => "Cut timeline range",
             Self::AddBatchClips { .. } => "Add clips",
+            Self::UpsertCharacter { .. } => "Update character",
+            Self::RemoveCharacter { .. } => "Remove character",
+            Self::SetVoicevoxUrl { .. } => "Set VOICEVOX URL",
+            Self::PlaceDialogueLine { .. } => "Add dialogue line",
         }
     }
 }

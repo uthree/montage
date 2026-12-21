@@ -17,6 +17,7 @@ redo = "Redo"
 media = "Media Library"
 preview = "Preview"
 inspector = "Inspector"
+dialogue = "Dialogue"
 agent = "Agent"
 timeline = "Timeline"
 

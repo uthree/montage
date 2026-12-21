@@ -5,11 +5,15 @@ use std::path::PathBuf;
 use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
-    AssetId, AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, TextAlign,
-    TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, frames_to_secs, secs_to_frames,
+    AssetId, AudioParams, Character, CharacterId, Clip, ClipId, ClipSource, ColorGrade,
+    FadeEnvelope, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, format_timecode,
+    frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
-use montage_session::{EditCommand, ExportOptions, RenderEngine, Session};
+use montage_session::{
+    DialogueLineRequest, EditCommand, ExportOptions, RenderEngine, Session,
+    list_voicevox_speakers, synthesize_and_place_dialogue,
+};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -129,6 +133,23 @@ pub fn all_tools() -> Vec<ToolDef> {
             safety: ToolSafety::ReadOnly,
         },
         ToolDef {
+            name: "voicevox_speakers",
+            description: "Query the locally running VOICEVOX Engine (default http://127.0.0.1:50021) for available speakers and style IDs.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Optional VOICEVOX Engine base URL override" }
+                }
+            }),
+            safety: ToolSafety::ReadOnly,
+        },
+        ToolDef {
+            name: "list_characters",
+            description: "List YMM-style character profiles (VOICEVOX speaker IDs, subtitle colors, and portrait settings) configured in the project.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+            safety: ToolSafety::ReadOnly,
+        },
+        ToolDef {
             name: "add_track",
             description: "Add a new video or audio track to the timeline.",
             input_schema: json!({
@@ -231,6 +252,68 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "end_sec": { "type": "number", "minimum": 0.0 },
                     "ripple": { "type": "boolean", "default": true },
                     "track_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "add_character",
+            description: "Add or update a YMM-style character profile with a VOICEVOX speaker_id, subtitle color, and optional standing portrait image.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "speaker_id"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "speaker_id": { "type": "integer", "minimum": 0 },
+                    "speed_scale": { "type": "number", "default": 1.0 },
+                    "pitch_scale": { "type": "number", "default": 0.0 },
+                    "intonation_scale": { "type": "number", "default": 1.0 },
+                    "subtitle_color": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+                    "font_size": { "type": "number", "default": 52.0 },
+                    "portrait_path": { "type": "string" },
+                    "portrait_x": { "type": "number", "default": 0.0 },
+                    "portrait_y": { "type": "number", "default": 180.0 },
+                    "portrait_scale": { "type": "number", "default": 0.7 }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "add_dialogue",
+            description: "Synthesize one character dialogue line via VOICEVOX Engine and automatically place the voice audio, styled subtitle, and optional standing portrait on the timeline.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["character", "text"],
+                "properties": {
+                    "character": { "type": "string", "description": "Character name or ID (e.g., 'ずんだもん', '四国めたん')" },
+                    "text": { "type": "string" },
+                    "start_sec": { "type": "number", "minimum": 0.0, "description": "Optional start time in seconds; omits to append after the previous voice line" },
+                    "gap_secs": { "type": "number", "minimum": 0.0, "default": 0.25 }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "add_dialogue_script",
+            description: "Synthesize and place a multi-line YMM-style dialogue script sequentially using VOICEVOX, automatically spacing voice, subtitles, and portraits.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["lines"],
+                "properties": {
+                    "start_sec": { "type": "number", "minimum": 0.0 },
+                    "gap_secs": { "type": "number", "minimum": 0.0, "default": 0.25 },
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["character", "text"],
+                            "properties": {
+                                "character": { "type": "string" },
+                                "text": { "type": "string" },
+                                "gap_secs": { "type": "number", "minimum": 0.0 }
+                            }
+                        }
+                    }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
@@ -878,6 +961,201 @@ pub fn dispatch_tool(
                 "ripple": ripple,
                 "new_duration_frames": new_dur,
                 "new_duration_timecode": format_timecode(new_dur, fps),
+            })))
+        }
+        "voicevox_speakers" => {
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or(&session.project().voicevox_url)
+                .to_string();
+            let (version, speakers) = list_voicevox_speakers(&url)
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "url": url,
+                "version": version,
+                "speaker_count": speakers.len(),
+                "speakers": speakers,
+            })))
+        }
+        "list_characters" => Ok(ToolOutput::json(json!({
+            "voicevox_url": session.project().voicevox_url,
+            "characters": session.project().characters,
+        }))),
+        "add_character" => {
+            let name = req_str(&args, "name")?.to_string();
+            let speaker_id = req_u64(&args, "speaker_id")? as u32;
+            let existing = session.project().find_character(&name).cloned();
+            let subtitle_color = if args.get("subtitle_color").is_some() {
+                parse_rgba(&args, "subtitle_color")?
+            } else {
+                existing
+                    .as_ref()
+                    .map(|c| c.subtitle_color)
+                    .unwrap_or([1.0, 1.0, 1.0, 1.0])
+            };
+            let character = Character {
+                id: existing
+                    .as_ref()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(CharacterId::new),
+                name,
+                speaker_id,
+                speed_scale: args
+                    .get("speed_scale")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.speed_scale).unwrap_or(1.0)),
+                pitch_scale: args
+                    .get("pitch_scale")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.pitch_scale).unwrap_or(0.0)),
+                intonation_scale: args
+                    .get("intonation_scale")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| {
+                        existing.as_ref().map(|c| c.intonation_scale).unwrap_or(1.0)
+                    }),
+                volume_scale: existing.as_ref().map(|c| c.volume_scale).unwrap_or(1.0),
+                subtitle_color,
+                subtitle_bg_color: existing
+                    .as_ref()
+                    .map(|c| c.subtitle_bg_color)
+                    .unwrap_or(Some([0.0, 0.0, 0.0, 0.65])),
+                font_size: args
+                    .get("font_size")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.font_size).unwrap_or(52.0)),
+                portrait_path: args
+                    .get("portrait_path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .or_else(|| existing.as_ref().and_then(|c| c.portrait_path.clone())),
+                portrait_x: args
+                    .get("portrait_x")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.portrait_x).unwrap_or(0.0)),
+                portrait_y: args
+                    .get("portrait_y")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.portrait_y).unwrap_or(180.0)),
+                portrait_scale: args
+                    .get("portrait_scale")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or_else(|| existing.as_ref().map(|c| c.portrait_scale).unwrap_or(0.7)),
+            };
+            session
+                .apply(EditCommand::UpsertCharacter {
+                    character: character.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "character": character })))
+        }
+        "add_dialogue" => {
+            let character = req_str(&args, "character")?.to_string();
+            let text = req_str(&args, "text")?.to_string();
+            let fps = session.project().canvas.fps;
+            let start_frame = args
+                .get("start_sec")
+                .and_then(Value::as_f64)
+                .map(|s| secs_to_frames(s, fps));
+            let gap_secs = args
+                .get("gap_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.25);
+
+            let placed = synthesize_and_place_dialogue(
+                session,
+                renderer,
+                &DialogueLineRequest {
+                    character,
+                    text,
+                    start_frame,
+                    gap_secs,
+                },
+            )
+            .map_err(|e| ToolboxError::Session(e.to_string()))?;
+
+            Ok(ToolOutput::json(json!({
+                "character": placed.character_name,
+                "start_frame": placed.start_frame,
+                "end_frame": placed.end_frame,
+                "duration_frames": placed.duration_frames,
+                "duration_secs": placed.duration_secs,
+                "start_tc": format_timecode(placed.start_frame, fps),
+                "end_tc": format_timecode(placed.end_frame, fps),
+                "voice_clip_id": placed.voice_clip_id,
+                "subtitle_clip_id": placed.subtitle_clip_id,
+                "portrait_clip_id": placed.portrait_clip_id,
+                "wav_path": placed.wav_path.display().to_string(),
+            })))
+        }
+        "add_dialogue_script" => {
+            let lines = args
+                .get("lines")
+                .and_then(Value::as_array)
+                .ok_or_else(|| ToolboxError::InvalidArg("missing array field 'lines'".into()))?;
+            let fps = session.project().canvas.fps;
+            let default_gap = args
+                .get("gap_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.25);
+            let mut next_start = args
+                .get("start_sec")
+                .and_then(Value::as_f64)
+                .map(|s| secs_to_frames(s, fps));
+
+            let mut results = Vec::with_capacity(lines.len());
+            for line in lines {
+                let character = line
+                    .get("character")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolboxError::InvalidArg("line missing 'character'".into()))?
+                    .to_string();
+                let text = line
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ToolboxError::InvalidArg("line missing 'text'".into()))?
+                    .to_string();
+                let gap = line
+                    .get("gap_secs")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default_gap);
+
+                let placed = synthesize_and_place_dialogue(
+                    session,
+                    renderer,
+                    &DialogueLineRequest {
+                        character,
+                        text,
+                        start_frame: next_start.take(),
+                        gap_secs: gap,
+                    },
+                )
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+
+                results.push(json!({
+                    "character": placed.character_name,
+                    "start_frame": placed.start_frame,
+                    "end_frame": placed.end_frame,
+                    "duration_secs": placed.duration_secs,
+                    "voice_clip_id": placed.voice_clip_id,
+                    "subtitle_clip_id": placed.subtitle_clip_id,
+                }));
+            }
+
+            let total_dur = session.project().duration_frames();
+            Ok(ToolOutput::json(json!({
+                "placed_count": results.len(),
+                "total_duration_frames": total_dur,
+                "total_duration_timecode": format_timecode(total_dur, fps),
+                "lines": results,
             })))
         }
         "add_color_clip" => {

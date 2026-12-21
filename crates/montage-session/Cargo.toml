@@ -14,5 +14,6 @@ montage-core.workspace = true
 montage-gpu.workspace = true
 montage-io.workspace = true
 montage-media.workspace = true
+montage-tts.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
