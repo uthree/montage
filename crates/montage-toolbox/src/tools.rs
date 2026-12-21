@@ -14,7 +14,8 @@ use montage_core::{
 use montage_media::VideoEncoder;
 use montage_session::{
     DialogueLineRequest, EditCommand, ExportOptions, RenderEngine, Session,
-    list_voicevox_speakers, synthesize_and_place_dialogue,
+    list_voicevox_speakers, load_subtitle_file, place_subtitle_cues,
+    synthesize_and_place_dialogue, transcribe_media_with_whisper,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -352,6 +353,40 @@ pub fn all_tools() -> Vec<ToolDef> {
                             }
                         }
                     }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "import_subtitles",
+            description: "Import a SubRip (.srt) or WebVTT (.vtt) subtitle file directly onto the Subtitles track in a single Undo step.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string", "description": "Path to .srt or .vtt subtitle file" },
+                    "track_id": { "type": "string" },
+                    "font_size": { "type": "number", "default": 52.0 },
+                    "y_offset": { "type": "number" },
+                    "time_offset_secs": { "type": "number", "default": 0.0 }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "transcribe_to_subtitles",
+            description: "Transcribe an audio/video asset or file with local Whisper CLI (`whisper` / `whisper-cli`) and place timestamped subtitles onto the Subtitles track.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "asset_id": { "type": "string", "description": "Imported media asset ID to transcribe" },
+                    "path": { "type": "string", "description": "Direct media file path (alternative to asset_id)" },
+                    "language": { "type": "string", "description": "Optional language code (e.g., 'ja', 'en')" },
+                    "model": { "type": "string", "description": "Optional Whisper model name or path" },
+                    "whisper_cmd": { "type": "string", "description": "Optional Whisper CLI executable path" },
+                    "track_id": { "type": "string" },
+                    "font_size": { "type": "number", "default": 52.0 },
+                    "time_offset_secs": { "type": "number", "default": 0.0 }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
@@ -1176,6 +1211,67 @@ pub fn dispatch_tool(
             Ok(ToolOutput::json(json!({
                 "track_id": track_id,
                 "added_count": clip_ids.len(),
+                "clip_ids": clip_ids,
+            })))
+        }
+        "import_subtitles" => {
+            let path = PathBuf::from(req_str(&args, "path")?);
+            let track_id = args.get("track_id").and_then(Value::as_str).map(TrackId::from);
+            let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(52.0) as f32;
+            let y_offset = args.get("y_offset").and_then(Value::as_f64).map(|v| v as f32);
+            let offset_secs = args
+                .get("time_offset_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let cues = load_subtitle_file(&path)
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            let (tid, clip_ids) =
+                place_subtitle_cues(session, &cues, track_id, font_size, y_offset, offset_secs)
+                    .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "track_id": tid,
+                "imported_count": clip_ids.len(),
+                "clip_ids": clip_ids,
+            })))
+        }
+        "transcribe_to_subtitles" => {
+            let media_path = if let Some(p) = args.get("path").and_then(Value::as_str) {
+                PathBuf::from(p)
+            } else if let Some(aid) = args.get("asset_id").and_then(Value::as_str) {
+                let asset = session
+                    .project()
+                    .asset(&AssetId::from(aid))
+                    .ok_or_else(|| ToolboxError::InvalidArg(format!("asset not found: {aid}")))?;
+                asset.path.clone()
+            } else {
+                return Err(ToolboxError::InvalidArg(
+                    "provide 'asset_id' or 'path'".into(),
+                ));
+            };
+            let language = args.get("language").and_then(Value::as_str);
+            let model = args.get("model").and_then(Value::as_str);
+            let whisper_cmd = args.get("whisper_cmd").and_then(Value::as_str);
+            let track_id = args.get("track_id").and_then(Value::as_str).map(TrackId::from);
+            let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(52.0) as f32;
+            let offset_secs = args
+                .get("time_offset_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+
+            let cues = transcribe_media_with_whisper(
+                renderer.ffmpeg_paths(),
+                &media_path,
+                language,
+                model,
+                whisper_cmd,
+            )
+            .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            let (tid, clip_ids) =
+                place_subtitle_cues(session, &cues, track_id, font_size, None, offset_secs)
+                    .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "track_id": tid,
+                "cue_count": clip_ids.len(),
                 "clip_ids": clip_ids,
             })))
         }

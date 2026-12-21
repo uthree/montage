@@ -28,6 +28,8 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "add_media_clip",
     "add_text_clip",
     "add_subtitles",
+    "import_subtitles",
+    "transcribe_to_subtitles",
     "add_color_clip",
     "add_character",
     "add_dialogue",

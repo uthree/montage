@@ -454,6 +454,39 @@ impl MontageApp {
         cx.notify();
     }
 
+    fn action_import_srt(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Subtitles", &["srt", "vtt"])
+            .pick_file()
+        else {
+            return;
+        };
+        match montage_session::load_subtitle_file(&path) {
+            Ok(cues) => {
+                match montage_session::place_subtitle_cues(
+                    &mut self.session,
+                    &cues,
+                    None,
+                    52.0,
+                    None,
+                    0.0,
+                ) {
+                    Ok((_tid, ids)) => {
+                        self.refresh_preview(true);
+                        self.status_message = format!(
+                            "Imported {} subtitles from {}",
+                            ids.len(),
+                            path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
+                        );
+                    }
+                    Err(e) => self.status_message = format!("Subtitle placement failed: {e}"),
+                }
+            }
+            Err(e) => self.status_message = format!("Subtitle import failed: {e}"),
+        }
+        cx.notify();
+    }
+
     fn action_import_media(&mut self, cx: &mut Context<Self>) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
@@ -1685,6 +1718,12 @@ impl MontageApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .on_click(cx.listener(|this, _, _, cx| this.action_add_color_clip(cx))),
+                    )
+                    .child(
+                        Button::new("btn-import-srt", "Import SRT")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_import_srt(cx))),
                     ),
             );
 
