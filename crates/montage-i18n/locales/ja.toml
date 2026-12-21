@@ -1,0 +1,70 @@
+_language = { variant = "Japanese", endonym = "日本語" }
+
+app_name = "Montage"
+
+[menu]
+file = "ファイル"
+new_project = "新規プロジェクト"
+open_project = "プロジェクトを開く"
+save = "保存"
+save_as = "名前を付けて保存"
+import_media = "メディアを読み込む"
+export_video = "動画を書き出す"
+undo = "元に戻す"
+redo = "やり直す"
+
+[panels]
+media = "メディアライブラリ"
+preview = "プレビュー"
+inspector = "インスペクタ"
+agent = "エージェント"
+timeline = "タイムライン"
+
+[timeline]
+add_video_track = "ビデオトラック追加"
+add_audio_track = "オーディオトラック追加"
+add_text_clip = "テキスト追加"
+split = "分割"
+delete = "削除"
+mute = "ミュート"
+hide = "非表示"
+empty_hint = "メディアを読み込むか、テキストクリップを追加して編集を開始します"
+
+[inspector]
+no_selection = "クリップを選択するとプロパティを編集できます"
+transform = "トランスフォーム"
+position_x = "X"
+position_y = "Y"
+scale = "スケール"
+rotation = "回転"
+opacity = "不透明度"
+color = "カラー"
+brightness = "明るさ"
+contrast = "コントラスト"
+saturation = "彩度"
+audio = "オーディオ"
+volume = "音量"
+fade_in = "フェードイン"
+fade_out = "フェードアウト"
+text = "テキストオーバーレイ"
+text_content = "テキスト"
+font_size = "文字サイズ"
+
+[export]
+title = "動画を書き出す"
+output_path = "出力先"
+encoder = "エンコーダ"
+start = "書き出し"
+cancel = "キャンセル"
+progress = "書き出し中 {current} / {total} フレーム"
+complete = "書き出し完了: {path}"
+
+[agent]
+live_connected = "エージェント接続中"
+live_idle = "ライブブリッジ待機中"
+open_external = "外部エージェントで開く"
+embedded_terminal = "エージェントターミナル"
+
+[ffmpeg]
+missing_title = "ffmpeg が見つかりません"
+missing_hint = "動画の読み込み・書き出しには ffmpeg をインストール（{command}）するか、設定からパスを指定してください。"

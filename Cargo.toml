@@ -1,0 +1,81 @@
+# Virtual workspace manifest: no frontend is privileged over another, while
+# `cargo run` launches the desktop application through `default-members`.
+[workspace]
+members = ["crates/*"]
+default-members = ["crates/montage-gpui"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/uthree/montage"
+rust-version = "1.100"
+
+[workspace.dependencies]
+# Backend crates, in dependency order. Nothing below `montage-session` knows a UI exists.
+montage-core = { path = "crates/montage-core", version = "0.1.0" }
+montage-media = { path = "crates/montage-media", version = "0.1.0" }
+montage-gpu = { path = "crates/montage-gpu", version = "0.1.0" }
+montage-audio = { path = "crates/montage-audio", version = "0.1.0" }
+montage-io = { path = "crates/montage-io", version = "0.1.0" }
+montage-i18n = { path = "crates/montage-i18n", version = "0.1.0" }
+montage-session = { path = "crates/montage-session", version = "0.1.0" }
+montage-toolbox = { path = "crates/montage-toolbox", version = "0.1.0" }
+
+# Atelier design system & shared creator-tool infrastructure (pinned to main).
+atelier = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c", features = ["runtime-shaders", "terminal"] }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
+atelier-i18n = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
+
+# Desktop UI toolkit (pinned to match Atelier).
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+
+# GPU compositing & shaders (matches Atelier's wgpu major version to avoid duplicate builds).
+wgpu = "25"
+pollster = "0.4"
+bytemuck = { version = "1.22", features = ["derive"] }
+
+# Text rasterization for video text overlays (pure Rust, CJK/Unicode shaping + system fonts).
+cosmic-text = "0.14"
+
+# Audio playback & offline WAV output.
+cpal = "0.15"
+hound = "3.5"
+
+# Serialization, schemas, error handling, imaging, logging, utilities.
+base64 = "0.22"
+dirs = "6"
+env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+log = "0.4"
+rfd = "0.15"
+schemars = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tempfile = "3"
+thiserror = "2.0"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# MCP server runtime (isolated inside `montage-mcp`).
+rmcp = { version = "3.5", features = ["server", "macros", "transport-io"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+
+[profile.dev]
+opt-level = 1
+debug = 1
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = 1
+
+[profile.dev.package.montage-gpui]
+opt-level = 0
+
+[profile.dev.package.gpui]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

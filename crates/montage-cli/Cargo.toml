@@ -1,0 +1,22 @@
+[package]
+name = "montage-cli"
+description = "Command-line interface for Montage (inspect, export, MCP setup)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "montage-cli"
+path = "src/main.rs"
+
+[dependencies]
+atelier-bridge.workspace = true
+env_logger.workspace = true
+log.workspace = true
+montage-core.workspace = true
+montage-media.workspace = true
+montage-session.workspace = true
+montage-toolbox.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,487 @@
+//! Project, track, clip, asset, effect, and text overlay data structures.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::time::FrameRate;
+
+/// Current `.montage` JSON project schema version.
+pub const PROJECT_SCHEMA_VERSION: u32 = 1;
+
+macro_rules! define_id {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+
+        impl $name {
+            /// Generates a new random UUID-based identifier.
+            pub fn new() -> Self {
+                Self(Uuid::new_v4().to_string())
+            }
+
+            /// Returns the underlying identifier string.
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(value: String) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_string())
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+define_id!(AssetId, "Unique identifier for an imported media asset.");
+define_id!(TrackId, "Unique identifier for a timeline track.");
+define_id!(ClipId, "Unique identifier for a clip placed on a track.");
+
+/// Media category of an imported asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    /// Video file (may also contain an audio stream).
+    Video,
+    /// Still image (PNG, JPEG, WebP, etc.).
+    Image,
+    /// Audio-only file (WAV, MP3, AAC, FLAC, etc.).
+    Audio,
+}
+
+/// An external media file registered in the project's media library.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaAsset {
+    /// Unique asset identifier.
+    pub id: AssetId,
+    /// Human-readable display name (defaults to file stem).
+    pub name: String,
+    /// Path to the media file on disk.
+    pub path: PathBuf,
+    /// Media category.
+    pub kind: MediaKind,
+    /// Video or image width in pixels, if applicable.
+    pub width: Option<u32>,
+    /// Video or image height in pixels, if applicable.
+    pub height: Option<u32>,
+    /// Native video frame rate, if applicable.
+    pub fps: Option<FrameRate>,
+    /// Media duration in seconds (still images use a default nominal duration).
+    pub duration_secs: f64,
+    /// Whether the asset contains an audio stream.
+    pub has_audio: bool,
+    /// Audio sample rate in Hz, if applicable.
+    pub sample_rate: Option<u32>,
+    /// Audio channel count, if applicable.
+    pub channels: Option<u16>,
+}
+
+/// Sequence output geometry and timing configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CanvasSettings {
+    /// Output width in pixels.
+    pub width: u32,
+    /// Output height in pixels.
+    pub height: u32,
+    /// Sequence frame rate.
+    pub fps: FrameRate,
+    /// Sequence audio sample rate in Hz.
+    pub sample_rate: u32,
+    /// Background clear color as linear/sRGB RGBA in `0.0..=1.0`.
+    pub background_color: [f32; 4],
+}
+
+impl Default for CanvasSettings {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+            fps: FrameRate::FPS_30,
+            sample_rate: 48_000,
+            background_color: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+/// Track category on the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackKind {
+    /// Visual track (video, still image, text overlay, color matte).
+    Video,
+    /// Audio-only track.
+    Audio,
+}
+
+/// Horizontal text alignment for text overlays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    /// Align text to the left edge of its box.
+    Left,
+    /// Center text horizontally.
+    #[default]
+    Center,
+    /// Align text to the right edge of its box.
+    Right,
+}
+
+/// Text overlay (title / subtitle) configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TextOverlay {
+    /// UTF-8 text content (supports multi-line and CJK).
+    pub text: String,
+    /// Optional font family name; `None` uses the system sans-serif fallback.
+    pub font_family: Option<String>,
+    /// Font size in logical pixels at the canvas resolution.
+    pub font_size: f32,
+    /// Text fill color RGBA in `0.0..=1.0`.
+    pub color: [f32; 4],
+    /// Optional backdrop plate color RGBA behind the text box.
+    pub background_color: Option<[f32; 4]>,
+    /// Horizontal alignment.
+    pub align: TextAlign,
+    /// Line height multiplier (e.g., `1.3`).
+    pub line_height: f32,
+    /// Optional maximum text box width in pixels (defaults to 85% of canvas width).
+    pub box_width: Option<f32>,
+}
+
+impl Default for TextOverlay {
+    fn default() -> Self {
+        Self {
+            text: "Title".to_string(),
+            font_family: None,
+            font_size: 64.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            background_color: Some([0.0, 0.0, 0.0, 0.55]),
+            align: TextAlign::Center,
+            line_height: 1.3,
+            box_width: None,
+        }
+    }
+}
+
+/// What a timeline clip renders or plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ClipSource {
+    /// Reference to an imported video, image, or audio asset.
+    Media {
+        /// Referenced asset ID.
+        asset_id: AssetId,
+        /// Start offset within the source media, in sequence frames.
+        source_in_frame: u64,
+    },
+    /// Rasterized text overlay (subtitle, title, caption).
+    Text(TextOverlay),
+    /// Solid color matte.
+    Color {
+        /// Fill color RGBA in `0.0..=1.0`.
+        rgba: [f32; 4],
+    },
+}
+
+/// 2-D spatial transform and opacity for visual clips.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Transform2D {
+    /// Horizontal offset from canvas center in pixels.
+    pub x: f32,
+    /// Vertical offset from canvas center in pixels (positive = down).
+    pub y: f32,
+    /// Horizontal scale factor (`1.0` = fit/native).
+    pub scale_x: f32,
+    /// Vertical scale factor (`1.0` = fit/native).
+    pub scale_y: f32,
+    /// Clockwise rotation in degrees.
+    pub rotation_deg: f32,
+    /// Clip opacity in `0.0..=1.0`.
+    pub opacity: f32,
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_deg: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// Basic color grading parameters applied in the wgpu shader.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ColorGrade {
+    /// Additive brightness offset in `-1.0..=1.0` (`0.0` = neutral).
+    pub brightness: f32,
+    /// Contrast multiplier (`1.0` = neutral).
+    pub contrast: f32,
+    /// Saturation multiplier (`1.0` = neutral, `0.0` = grayscale).
+    pub saturation: f32,
+}
+
+impl Default for ColorGrade {
+    fn default() -> Self {
+        Self {
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+/// Linear fade-in / fade-out envelope measured in frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FadeEnvelope {
+    /// Number of frames to fade in from `0.0` to `1.0`.
+    pub fade_in_frames: u64,
+    /// Number of frames to fade out from `1.0` to `0.0`.
+    pub fade_out_frames: u64,
+}
+
+impl FadeEnvelope {
+    /// Evaluates the envelope multiplier in `0.0..=1.0` at `local_frame` within a clip of `duration_frames`.
+    pub fn evaluate(&self, local_frame: u64, duration_frames: u64) -> f32 {
+        let mut factor = 1.0_f32;
+        if self.fade_in_frames > 0 && local_frame < self.fade_in_frames {
+            factor *= (local_frame as f32) / (self.fade_in_frames as f32);
+        }
+        if self.fade_out_frames > 0 && duration_frames > 0 {
+            let remaining = duration_frames.saturating_sub(local_frame);
+            if remaining <= self.fade_out_frames {
+                factor *= (remaining.saturating_sub(1) as f32) / (self.fade_out_frames as f32);
+            }
+        }
+        factor.clamp(0.0, 1.0)
+    }
+}
+
+/// Audio gain and fade settings for a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioParams {
+    /// Linear gain (`1.0` = unity, `0.0` = silent, up to `2.0` = +6 dB).
+    pub volume: f32,
+    /// Whether this clip's audio is muted.
+    pub muted: bool,
+    /// Fade-in / fade-out envelope in frames.
+    pub fade: FadeEnvelope,
+}
+
+impl Default for AudioParams {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+            fade: FadeEnvelope::default(),
+        }
+    }
+}
+
+/// A single item placed on a timeline track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Clip {
+    /// Unique clip identifier.
+    pub id: ClipId,
+    /// Human-readable clip label.
+    pub name: String,
+    /// Media, text overlay, or solid color source.
+    pub source: ClipSource,
+    /// Start position on the timeline in sequence frames.
+    pub start_frame: u64,
+    /// Clip length on the timeline in sequence frames (must be >= 1).
+    pub duration_frames: u64,
+    /// Visual transform and opacity.
+    pub transform: Transform2D,
+    /// Basic color grading.
+    pub color: ColorGrade,
+    /// Video fade-in / fade-out envelope (also used for cross-dissolves across overlapping layers).
+    pub video_fade: FadeEnvelope,
+    /// Audio parameters.
+    pub audio: AudioParams,
+}
+
+impl Clip {
+    /// Exclusive end frame on the timeline.
+    pub fn end_frame(&self) -> u64 {
+        self.start_frame.saturating_add(self.duration_frames)
+    }
+
+    /// Returns `true` if `frame` falls within `[start_frame, end_frame)`.
+    pub fn contains_frame(&self, frame: u64) -> bool {
+        frame >= self.start_frame && frame < self.end_frame()
+    }
+
+    /// Evaluates the effective opacity at timeline `frame` (combining transform opacity and video fade).
+    pub fn effective_opacity(&self, frame: u64) -> f32 {
+        if !self.contains_frame(frame) {
+            return 0.0;
+        }
+        let local = frame - self.start_frame;
+        (self.transform.opacity * self.video_fade.evaluate(local, self.duration_frames))
+            .clamp(0.0, 1.0)
+    }
+}
+
+/// A timeline track containing clips.
+///
+/// For video tracks, later tracks in `Project::tracks` composite on top of earlier tracks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Track {
+    /// Unique track identifier.
+    pub id: TrackId,
+    /// Display name (e.g., `"V1"`, `"V2"`, `"A1"`).
+    pub name: String,
+    /// Video or audio track.
+    pub kind: TrackKind,
+    /// Whether audio on this track is muted.
+    pub muted: bool,
+    /// Whether visuals on this track are hidden.
+    pub hidden: bool,
+    /// Whether editing operations on this track are locked.
+    pub locked: bool,
+    /// Clips belonging to this track.
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    /// Creates an empty track with the given kind and name.
+    pub fn new(kind: TrackKind, name: impl Into<String>) -> Self {
+        Self {
+            id: TrackId::new(),
+            name: name.into(),
+            kind,
+            muted: false,
+            hidden: false,
+            locked: false,
+            clips: Vec::new(),
+        }
+    }
+}
+
+/// Root document model serialized to `.montage` files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Project {
+    /// File format schema version.
+    pub schema_version: u32,
+    /// Project display title.
+    pub name: String,
+    /// Output canvas geometry and frame rate.
+    pub canvas: CanvasSettings,
+    /// Imported media assets.
+    pub assets: Vec<MediaAsset>,
+    /// Ordered list of tracks.
+    pub tracks: Vec<Track>,
+}
+
+impl Project {
+    /// Creates a new project with default 1080p30 settings and starter tracks (`V1`, `V2`, `A1`).
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            schema_version: PROJECT_SCHEMA_VERSION,
+            name: name.into(),
+            canvas: CanvasSettings::default(),
+            assets: Vec::new(),
+            tracks: vec![
+                Track::new(TrackKind::Video, "V1"),
+                Track::new(TrackKind::Video, "V2"),
+                Track::new(TrackKind::Audio, "A1"),
+            ],
+        }
+    }
+
+    /// Total timeline duration in frames (the furthest clip end frame).
+    pub fn duration_frames(&self) -> u64 {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(Clip::end_frame)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Looks up a media asset by ID.
+    pub fn asset(&self, id: &AssetId) -> Option<&MediaAsset> {
+        self.assets.iter().find(|a| &a.id == id)
+    }
+
+    /// Looks up a track by ID.
+    pub fn track(&self, id: &TrackId) -> Option<&Track> {
+        self.tracks.iter().find(|t| &t.id == id)
+    }
+
+    /// Looks up a mutable track by ID.
+    pub fn track_mut(&mut self, id: &TrackId) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| &t.id == id)
+    }
+
+    /// Looks up a clip and its owning track ID.
+    pub fn find_clip(&self, id: &ClipId) -> Option<(&Track, &Clip)> {
+        for track in &self.tracks {
+            if let Some(clip) = track.clips.iter().find(|c| &c.id == id) {
+                return Some((track, clip));
+            }
+        }
+        None
+    }
+
+    /// Looks up a mutable clip by ID.
+    pub fn find_clip_mut(&mut self, id: &ClipId) -> Option<&mut Clip> {
+        for track in &mut self.tracks {
+            if let Some(clip) = track.clips.iter_mut().find(|c| &c.id == id) {
+                return Some(clip);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fade_envelope_evaluates_edges() {
+        let fade = FadeEnvelope {
+            fade_in_frames: 10,
+            fade_out_frames: 10,
+        };
+        assert_eq!(fade.evaluate(0, 100), 0.0);
+        assert!((fade.evaluate(5, 100) - 0.5).abs() < 1e-6);
+        assert_eq!(fade.evaluate(50, 100), 1.0);
+        assert_eq!(fade.evaluate(99, 100), 0.0);
+    }
+
+    #[test]
+    fn default_project_has_starter_tracks() {
+        let p = Project::new("Demo");
+        assert_eq!(p.tracks.len(), 3);
+        assert_eq!(p.duration_frames(), 0);
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "montage-i18n"
+description = "Compiled UI localization tables for Montage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atelier-i18n.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+atelier-i18n = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c", features = ["build"] }

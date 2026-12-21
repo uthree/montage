@@ -1,0 +1,16 @@
+[package]
+name = "montage-audio"
+description = "Offline audio mixdown and realtime cpal preview playback for Montage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cpal.workspace = true
+hound.workspace = true
+log.workspace = true
+montage-core.workspace = true
+montage-media.workspace = true
+thiserror.workspace = true

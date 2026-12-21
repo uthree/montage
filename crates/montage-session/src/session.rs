@@ -1,0 +1,552 @@
+//! Headless editing session managing the active project, selection, and Undo/Redo history.
+
+use std::path::{Path, PathBuf};
+
+use montage_core::{Clip, ClipId, ClipSource, CoreError, Project, Track, TrackId};
+use montage_io::{load_project, save_project};
+
+use crate::command::{CommandOutcome, EditCommand};
+use crate::error::SessionError;
+
+const MAX_UNDO_STEPS: usize = 200;
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    label: String,
+    before: Project,
+    after: Project,
+}
+
+/// Headless editing session shared by the GPUI desktop app, CLI, and MCP server.
+#[derive(Debug)]
+pub struct Session {
+    project: Project,
+    project_path: Option<PathBuf>,
+    dirty: bool,
+    undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
+    playhead_frame: u64,
+    selected_clip_id: Option<ClipId>,
+    selected_track_id: Option<TrackId>,
+}
+
+impl Session {
+    /// Creates a new unsaved session with a fresh starter project.
+    pub fn new(name: impl Into<String>) -> Self {
+        let project = Project::new(name);
+        let selected_track_id = project.tracks.first().map(|t| t.id.clone());
+        Self {
+            project,
+            project_path: None,
+            dirty: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            playhead_frame: 0,
+            selected_clip_id: None,
+            selected_track_id,
+        }
+    }
+
+    /// Opens an existing `.montage` project file from disk.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, SessionError> {
+        let path = path.as_ref().to_path_buf();
+        let project = load_project(&path)?;
+        let selected_track_id = project.tracks.first().map(|t| t.id.clone());
+        Ok(Self {
+            project,
+            project_path: Some(path),
+            dirty: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            playhead_frame: 0,
+            selected_clip_id: None,
+            selected_track_id,
+        })
+    }
+
+    /// Returns an immutable reference to the active project.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// Returns the saved file path of the project, if any.
+    pub fn project_path(&self) -> Option<&Path> {
+        self.project_path.as_deref()
+    }
+
+    /// Returns `true` if there are unsaved changes.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Current playhead position in sequence frames.
+    pub fn playhead_frame(&self) -> u64 {
+        self.playhead_frame
+    }
+
+    /// Moves the playhead to `frame`.
+    pub fn seek(&mut self, frame: u64) {
+        self.playhead_frame = frame;
+    }
+
+    /// Currently selected clip ID, if any.
+    pub fn selected_clip_id(&self) -> Option<&ClipId> {
+        self.selected_clip_id.as_ref()
+    }
+
+    /// Sets the selected clip ID.
+    pub fn select_clip(&mut self, clip_id: Option<ClipId>) {
+        self.selected_clip_id = clip_id;
+    }
+
+    /// Currently selected track ID, if any.
+    pub fn selected_track_id(&self) -> Option<&TrackId> {
+        self.selected_track_id.as_ref()
+    }
+
+    /// Sets the selected track ID.
+    pub fn select_track(&mut self, track_id: Option<TrackId>) {
+        self.selected_track_id = track_id;
+    }
+
+    /// Returns `true` if an Undo step is available.
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    /// Returns `true` if a Redo step is available.
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Label of the next Undo action, if any.
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo_stack.last().map(|e| e.label.as_str())
+    }
+
+    /// Label of the next Redo action, if any.
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo_stack.last().map(|e| e.label.as_str())
+    }
+
+    /// Saves the project to its existing path.
+    pub fn save(&mut self) -> Result<PathBuf, SessionError> {
+        let Some(path) = self.project_path.clone() else {
+            return Err(SessionError::NoProjectPath);
+        };
+        save_project(&self.project, &path)?;
+        self.dirty = false;
+        Ok(path)
+    }
+
+    /// Saves the project to `path` and updates the session's path.
+    pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<PathBuf, SessionError> {
+        let path = path.as_ref().to_path_buf();
+        save_project(&self.project, &path)?;
+        self.project_path = Some(path.clone());
+        self.dirty = false;
+        Ok(path)
+    }
+
+    /// Applies an [`EditCommand`] as a single Undo step.
+    pub fn apply(&mut self, cmd: EditCommand) -> Result<CommandOutcome, SessionError> {
+        let label = cmd.label().to_string();
+        let before = self.project.clone();
+        let mut candidate = before.clone();
+
+        let outcome = apply_to_project(&mut candidate, cmd)?;
+
+        self.project = candidate.clone();
+        self.dirty = true;
+        self.redo_stack.clear();
+        self.undo_stack.push(UndoEntry {
+            label,
+            before,
+            after: candidate,
+        });
+        if self.undo_stack.len() > MAX_UNDO_STEPS {
+            self.undo_stack.remove(0);
+        }
+
+        // Keep selection valid if the selected clip was removed.
+        if let Some(sel) = &self.selected_clip_id
+            && self.project.find_clip(sel).is_none()
+        {
+            self.selected_clip_id = None;
+        }
+
+        Ok(outcome)
+    }
+
+    /// Reverts the last [`EditCommand`], returning its label if successful.
+    pub fn undo(&mut self) -> Option<String> {
+        let entry = self.undo_stack.pop()?;
+        let label = entry.label.clone();
+        self.project = entry.before.clone();
+        self.dirty = true;
+        self.redo_stack.push(entry);
+        if let Some(sel) = &self.selected_clip_id
+            && self.project.find_clip(sel).is_none()
+        {
+            self.selected_clip_id = None;
+        }
+        Some(label)
+    }
+
+    /// Re-applies the last undone [`EditCommand`], returning its label if successful.
+    pub fn redo(&mut self) -> Option<String> {
+        let entry = self.redo_stack.pop()?;
+        let label = entry.label.clone();
+        self.project = entry.after.clone();
+        self.dirty = true;
+        self.undo_stack.push(entry);
+        Some(label)
+    }
+}
+
+fn apply_to_project(
+    project: &mut Project,
+    cmd: EditCommand,
+) -> Result<CommandOutcome, SessionError> {
+    let mut outcome = CommandOutcome::default();
+
+    match cmd {
+        EditCommand::RenameProject { name } => {
+            if name.trim().is_empty() {
+                return Err(CoreError::InvalidOperation("project name cannot be empty".into()).into());
+            }
+            project.name = name;
+        }
+        EditCommand::SetCanvas { canvas } => {
+            if canvas.width == 0 || canvas.height == 0 {
+                return Err(CoreError::InvalidOperation("canvas dimensions must be > 0".into()).into());
+            }
+            project.canvas = canvas;
+        }
+        EditCommand::AddTrack { kind, name } => {
+            let track = Track::new(kind, name);
+            outcome.track_id = Some(track.id.clone());
+            project.tracks.push(track);
+        }
+        EditCommand::RemoveTrack { track_id } => {
+            let pos = project
+                .tracks
+                .iter()
+                .position(|t| t.id == track_id)
+                .ok_or_else(|| CoreError::TrackNotFound(track_id.to_string()))?;
+            project.tracks.remove(pos);
+            outcome.track_id = Some(track_id);
+        }
+        EditCommand::SetTrackFlags {
+            track_id,
+            muted,
+            hidden,
+            locked,
+        } => {
+            let track = project
+                .track_mut(&track_id)
+                .ok_or_else(|| CoreError::TrackNotFound(track_id.to_string()))?;
+            if let Some(v) = muted {
+                track.muted = v;
+            }
+            if let Some(v) = hidden {
+                track.hidden = v;
+            }
+            if let Some(v) = locked {
+                track.locked = v;
+            }
+            outcome.track_id = Some(track_id);
+        }
+        EditCommand::ImportAsset { asset } => {
+            outcome.asset_id = Some(asset.id.clone());
+            project.assets.push(asset);
+        }
+        EditCommand::RemoveAsset { asset_id } => {
+            let pos = project
+                .assets
+                .iter()
+                .position(|a| a.id == asset_id)
+                .ok_or_else(|| CoreError::AssetNotFound(asset_id.to_string()))?;
+            project.assets.remove(pos);
+            for track in &mut project.tracks {
+                track.clips.retain(|c| match &c.source {
+                    ClipSource::Media { asset_id: id, .. } => id != &asset_id,
+                    _ => true,
+                });
+            }
+            outcome.asset_id = Some(asset_id);
+        }
+        EditCommand::AddClip { track_id, clip } => {
+            if clip.duration_frames == 0 {
+                return Err(
+                    CoreError::InvalidOperation("clip duration must be at least 1 frame".into())
+                        .into(),
+                );
+            }
+            if let ClipSource::Media { asset_id, .. } = &clip.source
+                && project.asset(asset_id).is_none()
+            {
+                return Err(CoreError::AssetNotFound(asset_id.to_string()).into());
+            }
+            let track = project
+                .track_mut(&track_id)
+                .ok_or_else(|| CoreError::TrackNotFound(track_id.to_string()))?;
+            if track.locked {
+                return Err(CoreError::InvalidOperation("track is locked".into()).into());
+            }
+            outcome.clip_id = Some(clip.id.clone());
+            outcome.track_id = Some(track_id);
+            track.clips.push(clip);
+            track.clips.sort_by_key(|c| c.start_frame);
+        }
+        EditCommand::MoveClip {
+            clip_id,
+            target_track_id,
+            start_frame,
+        } => {
+            let src_idx = project
+                .tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == clip_id))
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            if project.tracks[src_idx].locked {
+                return Err(CoreError::InvalidOperation("source track is locked".into()).into());
+            }
+
+            let dst_idx = match target_track_id {
+                Some(ref tid) => project
+                    .tracks
+                    .iter()
+                    .position(|t| &t.id == tid)
+                    .ok_or_else(|| CoreError::TrackNotFound(tid.to_string()))?,
+                None => src_idx,
+            };
+            if project.tracks[dst_idx].locked {
+                return Err(CoreError::InvalidOperation("target track is locked".into()).into());
+            }
+
+            let clip_pos = project.tracks[src_idx]
+                .clips
+                .iter()
+                .position(|c| c.id == clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            let mut clip = project.tracks[src_idx].clips.remove(clip_pos);
+            clip.start_frame = start_frame;
+            outcome.clip_id = Some(clip.id.clone());
+            outcome.track_id = Some(project.tracks[dst_idx].id.clone());
+            project.tracks[dst_idx].clips.push(clip);
+            project.tracks[dst_idx].clips.sort_by_key(|c| c.start_frame);
+        }
+        EditCommand::TrimClip {
+            clip_id,
+            start_frame,
+            duration_frames,
+            source_in_frame,
+        } => {
+            if duration_frames == 0 {
+                return Err(
+                    CoreError::InvalidOperation("clip duration must be at least 1 frame".into())
+                        .into(),
+                );
+            }
+            let track_idx = project
+                .tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == clip_id))
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            if project.tracks[track_idx].locked {
+                return Err(CoreError::InvalidOperation("track is locked".into()).into());
+            }
+            let clip = project.tracks[track_idx]
+                .clips
+                .iter_mut()
+                .find(|c| c.id == clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.start_frame = start_frame;
+            clip.duration_frames = duration_frames;
+            if let (Some(new_in), ClipSource::Media { source_in_frame, .. }) =
+                (source_in_frame, &mut clip.source)
+            {
+                *source_in_frame = new_in;
+            }
+            project.tracks[track_idx]
+                .clips
+                .sort_by_key(|c| c.start_frame);
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::SplitClip { clip_id, at_frame } => {
+            let track_idx = project
+                .tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == clip_id))
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            if project.tracks[track_idx].locked {
+                return Err(CoreError::InvalidOperation("track is locked".into()).into());
+            }
+            let clip_pos = project.tracks[track_idx]
+                .clips
+                .iter()
+                .position(|c| c.id == clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+
+            let original = &project.tracks[track_idx].clips[clip_pos];
+            if at_frame <= original.start_frame || at_frame >= original.end_frame() {
+                return Err(CoreError::InvalidOperation(
+                    "split frame must lie strictly inside the clip".into(),
+                )
+                .into());
+            }
+
+            let left_duration = at_frame - original.start_frame;
+            let right_duration = original.duration_frames - left_duration;
+
+            let mut right_source = original.source.clone();
+            if let ClipSource::Media {
+                source_in_frame, ..
+            } = &mut right_source
+            {
+                *source_in_frame = source_in_frame.saturating_add(left_duration);
+            }
+
+            let right_clip = Clip {
+                id: ClipId::new(),
+                name: format!("{} (2)", original.name),
+                source: right_source,
+                start_frame: at_frame,
+                duration_frames: right_duration,
+                transform: original.transform,
+                color: original.color,
+                video_fade: original.video_fade,
+                audio: original.audio,
+            };
+            let right_id = right_clip.id.clone();
+
+            project.tracks[track_idx].clips[clip_pos].duration_frames = left_duration;
+            project.tracks[track_idx].clips.push(right_clip);
+            project.tracks[track_idx]
+                .clips
+                .sort_by_key(|c| c.start_frame);
+
+            outcome.clip_id = Some(clip_id);
+            outcome.secondary_clip_id = Some(right_id);
+        }
+        EditCommand::DeleteClip { clip_id } => {
+            let track_idx = project
+                .tracks
+                .iter()
+                .position(|t| t.clips.iter().any(|c| c.id == clip_id))
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            if project.tracks[track_idx].locked {
+                return Err(CoreError::InvalidOperation("track is locked".into()).into());
+            }
+            project.tracks[track_idx]
+                .clips
+                .retain(|c| c.id != clip_id);
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipTransform { clip_id, transform } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.transform = transform;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipColor { clip_id, color } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.color = color;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipVideoFade { clip_id, fade } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.video_fade = fade;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipAudio { clip_id, audio } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.audio = audio;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipText { clip_id, text } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            match &mut clip.source {
+                ClipSource::Text(existing) => *existing = text,
+                _ => {
+                    return Err(CoreError::InvalidOperation(
+                        "clip is not a text overlay".into(),
+                    )
+                    .into());
+                }
+            }
+            outcome.clip_id = Some(clip_id);
+        }
+    }
+
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use montage_core::{AudioParams, ColorGrade, FadeEnvelope, TextOverlay, Transform2D};
+
+    fn make_text_clip(start: u64, duration: u64) -> Clip {
+        Clip {
+            id: ClipId::new(),
+            name: "Intro Title".into(),
+            source: ClipSource::Text(TextOverlay {
+                text: "Hello Montage".into(),
+                ..TextOverlay::default()
+            }),
+            start_frame: start,
+            duration_frames: duration,
+            transform: Transform2D::default(),
+            color: ColorGrade::default(),
+            video_fade: FadeEnvelope::default(),
+            audio: AudioParams::default(),
+        }
+    }
+
+    #[test]
+    fn add_split_undo_redo_flow() {
+        let mut session = Session::new("Test Project");
+        let v1 = session.project().tracks[0].id.clone();
+
+        let clip = make_text_clip(0, 90);
+        let clip_id = clip.id.clone();
+        session
+            .apply(EditCommand::AddClip {
+                track_id: v1.clone(),
+                clip,
+            })
+            .unwrap();
+        assert_eq!(session.project().duration_frames(), 90);
+        assert!(session.can_undo());
+
+        let split = session
+            .apply(EditCommand::SplitClip {
+                clip_id: clip_id.clone(),
+                at_frame: 30,
+            })
+            .unwrap();
+        assert!(split.secondary_clip_id.is_some());
+        assert_eq!(session.project().track(&v1).unwrap().clips.len(), 2);
+        assert_eq!(session.project().track(&v1).unwrap().clips[0].duration_frames, 30);
+        assert_eq!(session.project().track(&v1).unwrap().clips[1].start_frame, 30);
+        assert_eq!(session.project().track(&v1).unwrap().clips[1].duration_frames, 60);
+
+        assert_eq!(session.undo().as_deref(), Some("Split clip"));
+        assert_eq!(session.project().track(&v1).unwrap().clips.len(), 1);
+        assert_eq!(session.project().track(&v1).unwrap().clips[0].duration_frames, 90);
+
+        assert_eq!(session.redo().as_deref(), Some("Split clip"));
+        assert_eq!(session.project().track(&v1).unwrap().clips.len(), 2);
+    }
+}

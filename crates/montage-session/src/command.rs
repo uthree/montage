@@ -1,0 +1,167 @@
+//! Undoable edit commands for [`crate::Session`].
+
+use montage_core::{
+    AssetId, AudioParams, CanvasSettings, Clip, ClipId, ColorGrade, FadeEnvelope, MediaAsset,
+    TextOverlay, TrackId, TrackKind, Transform2D,
+};
+
+/// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
+/// so GUI interactions, CLI scripts, and live AI agents share one consistent Undo history.
+#[derive(Debug, Clone)]
+pub enum EditCommand {
+    /// Rename the project.
+    RenameProject {
+        /// New project title.
+        name: String,
+    },
+    /// Update sequence canvas dimensions, frame rate, or background color.
+    SetCanvas {
+        /// New canvas configuration.
+        canvas: CanvasSettings,
+    },
+    /// Append a new video or audio track.
+    AddTrack {
+        /// Video or audio.
+        kind: TrackKind,
+        /// Display name.
+        name: String,
+    },
+    /// Remove a track and all of its clips.
+    RemoveTrack {
+        /// Track to remove.
+        track_id: TrackId,
+    },
+    /// Update mute / hidden / locked flags on a track.
+    SetTrackFlags {
+        /// Target track.
+        track_id: TrackId,
+        /// Optional new muted state.
+        muted: Option<bool>,
+        /// Optional new hidden state.
+        hidden: Option<bool>,
+        /// Optional new locked state.
+        locked: Option<bool>,
+    },
+    /// Register an imported media asset in the project library.
+    ImportAsset {
+        /// Asset metadata.
+        asset: MediaAsset,
+    },
+    /// Remove a media asset from the library (and any clips referencing it).
+    RemoveAsset {
+        /// Asset to remove.
+        asset_id: AssetId,
+    },
+    /// Add a clip to a specific track.
+    AddClip {
+        /// Target track ID.
+        track_id: TrackId,
+        /// Clip to insert.
+        clip: Clip,
+    },
+    /// Move a clip to a new start frame and optionally a different track.
+    MoveClip {
+        /// Clip to move.
+        clip_id: ClipId,
+        /// Destination track ID (`None` keeps the current track).
+        target_track_id: Option<TrackId>,
+        /// New start frame on the timeline.
+        start_frame: u64,
+    },
+    /// Trim a clip's timeline start, duration, and optional source in-point.
+    TrimClip {
+        /// Clip to trim.
+        clip_id: ClipId,
+        /// New start frame on the timeline.
+        start_frame: u64,
+        /// New duration in frames (must be >= 1).
+        duration_frames: u64,
+        /// Optional new source in-frame (applies to `ClipSource::Media`).
+        source_in_frame: Option<u64>,
+    },
+    /// Split a clip into two consecutive clips at `at_frame`.
+    SplitClip {
+        /// Clip to split.
+        clip_id: ClipId,
+        /// Timeline frame at which to split (must lie strictly inside the clip).
+        at_frame: u64,
+    },
+    /// Delete a clip from its track.
+    DeleteClip {
+        /// Clip to remove.
+        clip_id: ClipId,
+    },
+    /// Replace a clip's 2-D spatial transform and opacity.
+    UpdateClipTransform {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New transform.
+        transform: Transform2D,
+    },
+    /// Replace a clip's color grading parameters.
+    UpdateClipColor {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New color grade.
+        color: ColorGrade,
+    },
+    /// Replace a clip's video fade-in / fade-out envelope.
+    UpdateClipVideoFade {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New fade envelope.
+        fade: FadeEnvelope,
+    },
+    /// Replace a clip's audio parameters.
+    UpdateClipAudio {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New audio parameters.
+        audio: AudioParams,
+    },
+    /// Replace a text clip's overlay configuration.
+    UpdateClipText {
+        /// Target clip (must have `ClipSource::Text`).
+        clip_id: ClipId,
+        /// New text overlay settings.
+        text: TextOverlay,
+    },
+}
+
+impl EditCommand {
+    /// Short human-readable label recorded in the Undo stack.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::RenameProject { .. } => "Rename project",
+            Self::SetCanvas { .. } => "Change canvas settings",
+            Self::AddTrack { .. } => "Add track",
+            Self::RemoveTrack { .. } => "Remove track",
+            Self::SetTrackFlags { .. } => "Update track flags",
+            Self::ImportAsset { .. } => "Import media",
+            Self::RemoveAsset { .. } => "Remove media",
+            Self::AddClip { .. } => "Add clip",
+            Self::MoveClip { .. } => "Move clip",
+            Self::TrimClip { .. } => "Trim clip",
+            Self::SplitClip { .. } => "Split clip",
+            Self::DeleteClip { .. } => "Delete clip",
+            Self::UpdateClipTransform { .. } => "Update transform",
+            Self::UpdateClipColor { .. } => "Update color",
+            Self::UpdateClipVideoFade { .. } => "Update fade",
+            Self::UpdateClipAudio { .. } => "Update audio",
+            Self::UpdateClipText { .. } => "Update text overlay",
+        }
+    }
+}
+
+/// Identifiers created or affected by applying an [`EditCommand`].
+#[derive(Debug, Clone, Default)]
+pub struct CommandOutcome {
+    /// Created track ID, if any.
+    pub track_id: Option<TrackId>,
+    /// Created asset ID, if any.
+    pub asset_id: Option<AssetId>,
+    /// Primary affected or created clip ID, if any.
+    pub clip_id: Option<ClipId>,
+    /// Secondary clip ID created by a split operation, if any.
+    pub secondary_clip_id: Option<ClipId>,
+}

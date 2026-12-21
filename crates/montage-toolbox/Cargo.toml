@@ -1,0 +1,20 @@
+[package]
+name = "montage-toolbox"
+description = "AI agent tool definitions, schemas, safety tiers, and dispatch for Montage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atelier-bridge.workspace = true
+base64.workspace = true
+image.workspace = true
+log.workspace = true
+montage-core.workspace = true
+montage-session.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "montage-gpu"
+description = "wgpu offscreen video compositor, WGSL effect shaders, and text overlay rasterizer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+cosmic-text.workspace = true
+log.workspace = true
+montage-core.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true

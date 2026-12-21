@@ -1,0 +1,70 @@
+_language = { variant = "English", endonym = "English" }
+
+app_name = "Montage"
+
+[menu]
+file = "File"
+new_project = "New Project"
+open_project = "Open Project"
+save = "Save"
+save_as = "Save As"
+import_media = "Import Media"
+export_video = "Export Video"
+undo = "Undo"
+redo = "Redo"
+
+[panels]
+media = "Media Library"
+preview = "Preview"
+inspector = "Inspector"
+agent = "Agent"
+timeline = "Timeline"
+
+[timeline]
+add_video_track = "Add Video Track"
+add_audio_track = "Add Audio Track"
+add_text_clip = "Add Text"
+split = "Split"
+delete = "Delete"
+mute = "Mute"
+hide = "Hide"
+empty_hint = "Import media or add a text clip to start editing"
+
+[inspector]
+no_selection = "Select a clip to edit its properties"
+transform = "Transform"
+position_x = "X"
+position_y = "Y"
+scale = "Scale"
+rotation = "Rotation"
+opacity = "Opacity"
+color = "Color"
+brightness = "Brightness"
+contrast = "Contrast"
+saturation = "Saturation"
+audio = "Audio"
+volume = "Volume"
+fade_in = "Fade In"
+fade_out = "Fade Out"
+text = "Text Overlay"
+text_content = "Content"
+font_size = "Font Size"
+
+[export]
+title = "Export Video"
+output_path = "Output File"
+encoder = "Encoder"
+start = "Export"
+cancel = "Cancel"
+progress = "Exporting {current} / {total} frames"
+complete = "Export complete: {path}"
+
+[agent]
+live_connected = "Agent connected"
+live_idle = "Live bridge ready"
+open_external = "Open in External Agent"
+embedded_terminal = "Agent Terminal"
+
+[ffmpeg]
+missing_title = "ffmpeg not found"
+missing_hint = "Install ffmpeg ({command}) or set its path in Settings to import and export video."
