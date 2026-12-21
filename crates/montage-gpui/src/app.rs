@@ -21,8 +21,9 @@ use atelier_bridge::{
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
@@ -47,6 +48,35 @@ enum RightTab {
     Agent,
 }
 
+#[derive(Debug, Clone)]
+enum TimelineDrag {
+    ScrubRuler,
+    MoveClip {
+        clip_id: ClipId,
+        original_start: u64,
+        original_track_id: TrackId,
+        target_track_id: TrackId,
+        anchor_x: Pixels,
+        current_start: u64,
+    },
+    TrimLeft {
+        clip_id: ClipId,
+        original_start: u64,
+        original_duration: u64,
+        original_source_in: Option<u64>,
+        anchor_x: Pixels,
+        current_start: u64,
+        current_duration: u64,
+    },
+    TrimRight {
+        clip_id: ClipId,
+        original_start: u64,
+        original_duration: u64,
+        anchor_x: Pixels,
+        current_duration: u64,
+    },
+}
+
 /// Main Montage desktop workspace view.
 pub struct MontageApp {
     session: Session,
@@ -58,6 +88,7 @@ pub struct MontageApp {
     preview_frame_cached: Option<u64>,
     timeline_axis: TimeAxis,
     ruler_origin_x: Rc<Cell<Pixels>>,
+    drag: Option<TimelineDrag>,
     right_tab: RightTab,
     terminal_view: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
@@ -133,6 +164,7 @@ impl MontageApp {
             preview_frame_cached: Some(initial_frame),
             timeline_axis: TimeAxis::new(80.0),
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
+            drag: None,
             right_tab: RightTab::Inspector,
             terminal_view: None,
             terminal_error: None,
@@ -634,6 +666,238 @@ impl MontageApp {
         }
         cx.notify();
     }
+
+    fn snap_frame(&self, raw_frame: u64, ignore_clip: &ClipId) -> u64 {
+        let fps = self.session.project().canvas.fps.to_f64().max(1.0);
+        let threshold_secs = 8.0 / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
+        let threshold_frames = (threshold_secs * fps).round().max(1.0) as u64;
+
+        let mut best = raw_frame;
+        let mut best_dist = threshold_frames + 1;
+
+        let mut consider = |candidate: u64| {
+            let d = raw_frame.abs_diff(candidate);
+            if d < best_dist {
+                best_dist = d;
+                best = candidate;
+            }
+        };
+
+        consider(0);
+        consider(self.session.playhead_frame());
+        for track in &self.session.project().tracks {
+            for clip in &track.clips {
+                if &clip.id == ignore_clip {
+                    continue;
+                }
+                consider(clip.start_frame);
+                consider(clip.end_frame());
+            }
+        }
+        best
+    }
+
+    fn handle_timeline_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        let fps = self.session.project().canvas.fps.to_f64().max(1.0);
+        let ppu = f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
+
+        match drag {
+            TimelineDrag::ScrubRuler => {
+                let local_x = (event.position.x - self.ruler_origin_x.get()).max(px(0.));
+                let unit = self.timeline_axis.x_to_unit(local_x).max(0.0);
+                let frame = (unit * fps).round() as u64;
+                self.playing = false;
+                self.session.seek(frame);
+                self.refresh_preview(false);
+            }
+            TimelineDrag::MoveClip {
+                clip_id,
+                original_start,
+                original_track_id,
+                target_track_id,
+                anchor_x,
+                ..
+            } => {
+                let delta_px = f32::from(event.position.x - anchor_x) as f64;
+                let delta_frames = ((delta_px / ppu) * fps).round() as i64;
+                let raw = (original_start as i64 + delta_frames).max(0) as u64;
+                let snapped = self.snap_frame(raw, &clip_id);
+                self.drag = Some(TimelineDrag::MoveClip {
+                    clip_id,
+                    original_start,
+                    original_track_id,
+                    target_track_id,
+                    anchor_x,
+                    current_start: snapped,
+                });
+            }
+            TimelineDrag::TrimLeft {
+                clip_id,
+                original_start,
+                original_duration,
+                original_source_in,
+                anchor_x,
+                ..
+            } => {
+                let orig_end = original_start + original_duration;
+                let delta_px = f32::from(event.position.x - anchor_x) as f64;
+                let delta_frames = ((delta_px / ppu) * fps).round() as i64;
+                let raw_start = (original_start as i64 + delta_frames)
+                    .clamp(0, (orig_end.saturating_sub(1)) as i64)
+                    as u64;
+                let snapped_start = self
+                    .snap_frame(raw_start, &clip_id)
+                    .min(orig_end.saturating_sub(1));
+                let new_dur = orig_end.saturating_sub(snapped_start).max(1);
+                self.drag = Some(TimelineDrag::TrimLeft {
+                    clip_id,
+                    original_start,
+                    original_duration,
+                    original_source_in,
+                    anchor_x,
+                    current_start: snapped_start,
+                    current_duration: new_dur,
+                });
+            }
+            TimelineDrag::TrimRight {
+                clip_id,
+                original_start,
+                original_duration,
+                anchor_x,
+                ..
+            } => {
+                let delta_px = f32::from(event.position.x - anchor_x) as f64;
+                let delta_frames = ((delta_px / ppu) * fps).round() as i64;
+                let raw_end = (original_start as i64 + original_duration as i64 + delta_frames)
+                    .max(original_start as i64 + 1) as u64;
+                let snapped_end = self.snap_frame(raw_end, &clip_id).max(original_start + 1);
+                let new_dur = snapped_end.saturating_sub(original_start).max(1);
+                self.drag = Some(TimelineDrag::TrimRight {
+                    clip_id,
+                    original_start,
+                    original_duration,
+                    anchor_x,
+                    current_duration: new_dur,
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_timeline_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+
+        match drag {
+            TimelineDrag::ScrubRuler => {}
+            TimelineDrag::MoveClip {
+                clip_id,
+                original_start,
+                original_track_id,
+                target_track_id,
+                current_start,
+                ..
+            } => {
+                if current_start != original_start || target_track_id != original_track_id {
+                    let target = if target_track_id != original_track_id {
+                        Some(target_track_id)
+                    } else {
+                        None
+                    };
+                    if self
+                        .session
+                        .apply(EditCommand::MoveClip {
+                            clip_id,
+                            target_track_id: target,
+                            start_frame: current_start,
+                        })
+                        .is_ok()
+                    {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Moved clip to frame {current_start}");
+                    }
+                }
+            }
+            TimelineDrag::TrimLeft {
+                clip_id,
+                original_start,
+                original_duration,
+                original_source_in,
+                current_start,
+                current_duration,
+                ..
+            } => {
+                if current_start != original_start || current_duration != original_duration {
+                    let delta = current_start as i64 - original_start as i64;
+                    let new_source_in = original_source_in
+                        .map(|s| (s as i64 + delta).max(0) as u64);
+                    if self
+                        .session
+                        .apply(EditCommand::TrimClip {
+                            clip_id,
+                            start_frame: current_start,
+                            duration_frames: current_duration,
+                            source_in_frame: new_source_in,
+                        })
+                        .is_ok()
+                    {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Trimmed clip ({current_duration} f)");
+                    }
+                }
+            }
+            TimelineDrag::TrimRight {
+                clip_id,
+                original_start,
+                original_duration,
+                current_duration,
+                ..
+            } => {
+                if current_duration != original_duration
+                    && self
+                        .session
+                        .apply(EditCommand::TrimClip {
+                            clip_id,
+                            start_frame: original_start,
+                            duration_frames: current_duration,
+                            source_in_frame: None,
+                        })
+                        .is_ok()
+                {
+                    self.refresh_preview(true);
+                    self.status_message = format!("Trimmed clip ({current_duration} f)");
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_timeline_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let delta = match event.delta {
+            ScrollDelta::Lines(p) => (p.x * 24.0, p.y * 24.0),
+            ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+        };
+
+        if event.modifiers.control || event.modifiers.platform {
+            let factor = if delta.1 > 0.0 { 1.15 } else { 1.0 / 1.15 };
+            let anchor_x = (event.position.x - self.ruler_origin_x.get()).max(px(0.));
+            self.timeline_axis.zoom_by(factor, anchor_x);
+        } else {
+            let dx = if delta.0.abs() > 0.1 {
+                -delta.0
+            } else {
+                -delta.1
+            };
+            let delta_units = f64::from(dx) / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
+            self.timeline_axis.scroll_units =
+                (self.timeline_axis.scroll_units + delta_units).max(0.0);
+        }
+        cx.notify();
+    }
 }
 
 impl Render for MontageApp {
@@ -765,29 +1029,44 @@ impl Render for MontageApp {
             .flex_col()
             .font(theme.typography.ui.clone())
             .text_color(theme.colors.text)
-            .child(title_bar)
             .child(
                 div()
-                    .flex_1()
-                    .min_h(px(0.))
+                    .size_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .p(px(8.))
+                    .on_mouse_move(cx.listener(|this, event, _, cx| {
+                        this.handle_timeline_mouse_move(event, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event, _, cx| {
+                            this.handle_timeline_mouse_up(event, cx);
+                        }),
+                    )
+                    .child(title_bar)
                     .child(
                         div()
                             .flex_1()
-                            .min_h(px(280.))
+                            .min_h(px(0.))
                             .flex()
-                            .flex_row()
+                            .flex_col()
                             .gap(px(8.))
-                            .child(media_panel)
-                            .child(preview_panel)
-                            .child(right_panel),
+                            .p(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h(px(280.))
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(8.))
+                                    .child(media_panel)
+                                    .child(preview_panel)
+                                    .child(right_panel),
+                            )
+                            .child(timeline_panel),
                     )
-                    .child(timeline_panel),
+                    .child(status_bar),
             )
-            .child(status_bar)
     }
 }
 
@@ -1508,6 +1787,7 @@ impl MontageApp {
                     this.playing = false;
                     this.session.seek(frame);
                     this.refresh_preview(false);
+                    this.drag = Some(TimelineDrag::ScrubRuler);
                     cx.notify();
                 }),
             )
@@ -1577,21 +1857,64 @@ impl MontageApp {
                         })),
                 );
 
+            let lane_track_id = track_id.clone();
             let mut lane = div()
                 .relative()
                 .flex_1()
                 .h(px(44.))
                 .rounded(theme.shape.radius_sm)
                 .bg(theme.colors.background)
-                .overflow_hidden();
+                .overflow_hidden()
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if let Some(TimelineDrag::MoveClip {
+                        target_track_id, ..
+                    }) = &mut this.drag
+                        && *target_track_id != lane_track_id
+                    {
+                        *target_track_id = lane_track_id.clone();
+                        cx.notify();
+                    }
+                }));
 
             for (c_idx, clip) in track.clips.iter().enumerate() {
-                let start_s = clip.start_frame as f64 / fps.max(1.0);
-                let dur_s = clip.duration_frames as f64 / fps.max(1.0);
+                let (disp_start, disp_dur) = match &self.drag {
+                    Some(TimelineDrag::MoveClip {
+                        clip_id,
+                        current_start,
+                        ..
+                    }) if clip_id == &clip.id => (*current_start, clip.duration_frames),
+                    Some(TimelineDrag::TrimLeft {
+                        clip_id,
+                        current_start,
+                        current_duration,
+                        ..
+                    }) if clip_id == &clip.id => (*current_start, *current_duration),
+                    Some(TimelineDrag::TrimRight {
+                        clip_id,
+                        current_duration,
+                        ..
+                    }) if clip_id == &clip.id => (clip.start_frame, *current_duration),
+                    _ => (clip.start_frame, clip.duration_frames),
+                };
+
+                let start_s = disp_start as f64 / fps.max(1.0);
+                let dur_s = disp_dur as f64 / fps.max(1.0);
                 let left = axis.unit_to_x(start_s);
-                let width = (axis.unit_to_x(start_s + dur_s) - left).max(px(12.));
+                let width = (axis.unit_to_x(start_s + dur_s) - left).max(px(16.));
                 let selected = self.session.selected_clip_id() == Some(&clip.id);
-                let cid = clip.id.clone();
+
+                let cid_move = clip.id.clone();
+                let tid_move = track_id.clone();
+                let orig_start = clip.start_frame;
+                let orig_dur = clip.duration_frames;
+                let orig_src_in = match &clip.source {
+                    ClipSource::Media {
+                        source_in_frame, ..
+                    } => Some(*source_in_frame),
+                    _ => None,
+                };
+                let cid_left = clip.id.clone();
+                let cid_right = clip.id.clone();
 
                 lane = lane.child(
                     div()
@@ -1601,7 +1924,6 @@ impl MontageApp {
                         .bottom(px(4.))
                         .left(left)
                         .w(width)
-                        .px(px(6.))
                         .flex()
                         .items_center()
                         .rounded(theme.shape.radius_sm)
@@ -1616,17 +1938,79 @@ impl MontageApp {
                         } else {
                             theme.colors.border
                         })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.session.select_clip(Some(cid.clone()));
-                            cx.notify();
-                        }))
+                        .cursor_grab()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.session.select_clip(Some(cid_move.clone()));
+                                this.drag = Some(TimelineDrag::MoveClip {
+                                    clip_id: cid_move.clone(),
+                                    original_start: orig_start,
+                                    original_track_id: tid_move.clone(),
+                                    target_track_id: tid_move.clone(),
+                                    anchor_x: event.position.x,
+                                    current_start: orig_start,
+                                });
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             div()
+                                .id(("trim-l", t_idx * 10_000 + c_idx))
+                                .w(px(6.))
+                                .h_full()
+                                .flex_shrink_0()
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.session.select_clip(Some(cid_left.clone()));
+                                        this.drag = Some(TimelineDrag::TrimLeft {
+                                            clip_id: cid_left.clone(),
+                                            original_start: orig_start,
+                                            original_duration: orig_dur,
+                                            original_source_in: orig_src_in,
+                                            anchor_x: event.position.x,
+                                            current_start: orig_start,
+                                            current_duration: orig_dur,
+                                        });
+                                        cx.notify();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .px(px(2.))
                                 .text_xs()
                                 .text_color(theme.colors.on_accent)
                                 .overflow_hidden()
                                 .child(clip.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("trim-r", t_idx * 10_000 + c_idx))
+                                .w(px(6.))
+                                .h_full()
+                                .flex_shrink_0()
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.session.select_clip(Some(cid_right.clone()));
+                                        this.drag = Some(TimelineDrag::TrimRight {
+                                            clip_id: cid_right.clone(),
+                                            original_start: orig_start,
+                                            original_duration: orig_dur,
+                                            anchor_x: event.position.x,
+                                            current_duration: orig_dur,
+                                        });
+                                        cx.notify();
+                                    }),
+                                ),
                         ),
                 );
             }
@@ -1660,6 +2044,9 @@ impl MontageApp {
             .flex()
             .flex_col()
             .gap(px(6.))
+            .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                this.handle_timeline_wheel(event, cx);
+            }))
             .child(toolbar)
             .child(
                 div()
