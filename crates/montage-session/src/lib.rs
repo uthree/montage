@@ -2,8 +2,10 @@
 
 pub mod command;
 pub mod error;
+pub mod render;
 pub mod session;
 
 pub use command::{CommandOutcome, EditCommand};
 pub use error::SessionError;
+pub use render::{ExportOptions, ExportReport, RenderEngine};
 pub use session::Session;

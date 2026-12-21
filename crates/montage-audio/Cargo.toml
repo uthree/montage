@@ -12,5 +12,4 @@ cpal.workspace = true
 hound.workspace = true
 log.workspace = true
 montage-core.workspace = true
-montage-media.workspace = true
 thiserror.workspace = true
