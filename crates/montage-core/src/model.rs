@@ -1,5 +1,6 @@
 //! Project, track, clip, asset, effect, and text overlay data structures.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -187,6 +188,128 @@ impl Default for TextOverlay {
     }
 }
 
+/// Japanese vowel / mouth shape category used for lip-sync animation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Vowel {
+    /// Mouth closed / silent.
+    #[default]
+    Silence,
+    /// Wide open "a" (あ).
+    A,
+    /// Horizontal "i" (い).
+    I,
+    /// Rounded narrow "u" (う).
+    U,
+    /// Mid-open "e" (え).
+    E,
+    /// Rounded open "o" (お).
+    O,
+    /// Nasal closed "n" (ん).
+    N,
+}
+
+impl Vowel {
+    /// Parses a VOICEVOX phoneme vowel string (`"a"`, `"i"`, `"u"`, `"e"`, `"o"`, `"N"`, etc.).
+    pub fn from_voicevox(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "a" => Self::A,
+            "i" => Self::I,
+            "u" => Self::U,
+            "e" => Self::E,
+            "o" => Self::O,
+            "n" => Self::N,
+            _ => Self::Silence,
+        }
+    }
+
+    /// Relative mouth openness in `0.0..=1.0` for multi-stage mouth sprites (`00.png`, `00.0.png`, `00.1.png`).
+    pub fn openness(self) -> f32 {
+        match self {
+            Self::Silence | Self::N => 0.0,
+            Self::I | Self::U => 0.5,
+            Self::E => 0.75,
+            Self::A | Self::O => 1.0,
+        }
+    }
+}
+
+/// One timed mouth-shape span extracted from VOICEVOX `audio_query` or audio envelope analysis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LipSyncSpan {
+    /// Span start time relative to clip start, in seconds.
+    pub start_secs: f64,
+    /// Span end time relative to clip start, in seconds.
+    pub end_secs: f64,
+    /// Target mouth shape.
+    pub vowel: Vowel,
+    /// Mouth openness in `0.0..=1.0`.
+    pub openness: f32,
+}
+
+/// Supported standing-character (立ち絵) asset formats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "format", rename_all = "snake_case")]
+pub enum PortraitRigKind {
+    /// Single static image (PNG / WebP / JPEG).
+    StaticImage {
+        /// Path to the image file.
+        path: PathBuf,
+    },
+    /// YMM4 "Moving Portrait" (動く立ち絵) part-folder hierarchy (`後/体/顔/眉/目/口/髪/他`).
+    YmmFolder {
+        /// Root folder containing part subdirectories.
+        root_dir: PathBuf,
+    },
+    /// Layered `.psd` character sheet following PSDTool conventions (`*` exclusive, `!` always-on).
+    PsdFile {
+        /// Path to the `.psd` file.
+        path: PathBuf,
+    },
+}
+
+/// Facial expression and part selection for a standing-character clip.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PortraitExpression {
+    /// Preset or expression label (e.g., `"normal"`, `"happy"`, `"angry"`).
+    pub name: String,
+    /// Part/group overrides: for YMM4 folders `{ "目": "01", "眉": "02", "口": "00" }`;
+    /// for PSD files `{ "目": "にっこり", "眉": "普通" }`.
+    #[serde(default)]
+    pub parts: BTreeMap<String, String>,
+    /// Additional non-exclusive layers to force visible (e.g., `["頬染め", "汗"]` in PSD).
+    #[serde(default)]
+    pub enable_layers: Vec<String>,
+}
+
+/// Dynamic standing-character clip with expression, lip-sync, and automatic blinking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PortraitClip {
+    /// Owning character ID.
+    pub character_id: CharacterId,
+    /// Rig source (YMM4 folder, PSD file, or static image).
+    pub rig: PortraitRigKind,
+    /// Active facial expression / part overrides.
+    pub expression: PortraitExpression,
+    /// Timed lip-sync spans relative to the start of this clip.
+    #[serde(default)]
+    pub lip_sync: Vec<LipSyncSpan>,
+    /// Whether automatic blinking is enabled.
+    #[serde(default = "default_true")]
+    pub blink_enabled: bool,
+    /// Average seconds between blinks.
+    #[serde(default = "default_blink_interval")]
+    pub blink_interval_secs: f32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_blink_interval() -> f32 {
+    3.5
+}
+
 /// What a timeline clip renders or plays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -205,6 +328,8 @@ pub enum ClipSource {
         /// Fill color RGBA in `0.0..=1.0`.
         rgba: [f32; 4],
     },
+    /// Dynamic standing character (YMM4 folder / PSDTool PSD / static image) with lip-sync and blinking.
+    Portrait(PortraitClip),
 }
 
 /// 2-D spatial transform and opacity for visual clips.
@@ -416,6 +541,12 @@ pub struct Character {
     pub font_size: f32,
     /// Optional standing character portrait image path (PNG/WebP with alpha).
     pub portrait_path: Option<PathBuf>,
+    /// Optional structured portrait rig (YMM4 part folder, PSDTool `.psd`, or static image).
+    #[serde(default)]
+    pub portrait_rig: Option<PortraitRigKind>,
+    /// Named expression presets for this character (e.g., `"normal"`, `"happy"`, `"angry"`).
+    #[serde(default)]
+    pub expressions: BTreeMap<String, PortraitExpression>,
     /// Portrait horizontal offset from canvas center in pixels.
     pub portrait_x: f32,
     /// Portrait vertical offset from canvas center in pixels.
@@ -439,6 +570,8 @@ impl Character {
             subtitle_bg_color: Some([0.05, 0.14, 0.06, 0.72]),
             font_size: 52.0,
             portrait_path: None,
+            portrait_rig: None,
+            expressions: BTreeMap::new(),
             portrait_x: 560.0,
             portrait_y: 180.0,
             portrait_scale: 0.7,
@@ -459,6 +592,8 @@ impl Character {
             subtitle_bg_color: Some([0.16, 0.05, 0.10, 0.72]),
             font_size: 52.0,
             portrait_path: None,
+            portrait_rig: None,
+            expressions: BTreeMap::new(),
             portrait_x: -560.0,
             portrait_y: 180.0,
             portrait_scale: 0.7,

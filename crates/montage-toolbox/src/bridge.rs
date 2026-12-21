@@ -17,6 +17,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "analyze_audio",
     "voicevox_speakers",
     "list_characters",
+    "inspect_portrait",
 ];
 
 /// Undo-reversible live editing tools.

@@ -1,13 +1,14 @@
 //! Montage AI agent tool catalog and dispatcher.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
     AssetId, AudioParams, Character, CharacterId, Clip, ClipId, ClipSource, ColorGrade,
-    FadeEnvelope, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, format_timecode,
-    frames_to_secs, secs_to_frames,
+    FadeEnvelope, PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind,
+    Transform2D, format_timecode, frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
 use montage_session::{
@@ -150,6 +151,18 @@ pub fn all_tools() -> Vec<ToolDef> {
             safety: ToolSafety::ReadOnly,
         },
         ToolDef {
+            name: "inspect_portrait",
+            description: "Inspect a YMM4 moving-portrait folder, PSDTool `.psd` file, or character's portrait rig to list available part groups and layer names for expression control.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "character": { "type": "string", "description": "Inspect the rig attached to this character name/ID" },
+                    "path": { "type": "string", "description": "Or directly inspect a YMM4 folder path or `.psd` file path" }
+                }
+            }),
+            safety: ToolSafety::ReadOnly,
+        },
+        ToolDef {
             name: "add_track",
             description: "Add a new video or audio track to the timeline.",
             input_schema: json!({
@@ -258,7 +271,7 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "add_character",
-            description: "Add or update a YMM-style character profile with a VOICEVOX speaker_id, subtitle color, and optional standing portrait image.",
+            description: "Add or update a YMM-style character profile with a VOICEVOX speaker_id, subtitle color, standing portrait rig (YMM4 folder, PSDTool `.psd`, or static PNG), and expression presets.",
             input_schema: json!({
                 "type": "object",
                 "required": ["name", "speaker_id"],
@@ -270,7 +283,7 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "intonation_scale": { "type": "number", "default": 1.0 },
                     "subtitle_color": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                     "font_size": { "type": "number", "default": 52.0 },
-                    "portrait_path": { "type": "string" },
+                    "portrait_path": { "type": "string", "description": "Path to a YMM4 moving-portrait folder, a PSDTool `.psd` file, or a static PNG/WebP" },
                     "portrait_x": { "type": "number", "default": 0.0 },
                     "portrait_y": { "type": "number", "default": 180.0 },
                     "portrait_scale": { "type": "number", "default": 0.7 }
@@ -280,7 +293,7 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "add_dialogue",
-            description: "Synthesize one character dialogue line via VOICEVOX Engine and automatically place the voice audio, styled subtitle, and optional standing portrait on the timeline.",
+            description: "Synthesize one character dialogue line via VOICEVOX Engine and automatically place the voice audio, styled subtitle, and lip-synced/blinking standing portrait on the timeline.",
             input_schema: json!({
                 "type": "object",
                 "required": ["character", "text"],
@@ -288,14 +301,17 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "character": { "type": "string", "description": "Character name or ID (e.g., 'ずんだもん', '四国めたん')" },
                     "text": { "type": "string" },
                     "start_sec": { "type": "number", "minimum": 0.0, "description": "Optional start time in seconds; omits to append after the previous voice line" },
-                    "gap_secs": { "type": "number", "minimum": 0.0, "default": 0.25 }
+                    "gap_secs": { "type": "number", "minimum": 0.0, "default": 0.25 },
+                    "expression": { "type": "string", "description": "Optional expression preset name (e.g., 'normal', 'happy', 'angry')" },
+                    "parts": { "type": "object", "description": "Optional per-part/group overrides (e.g., {'目': '01', '眉': '02'} or PSD layer names)" },
+                    "enable_layers": { "type": "array", "items": { "type": "string" }, "description": "Optional extra PSD layers to turn on (e.g., ['頬染め'])" }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
         },
         ToolDef {
             name: "add_dialogue_script",
-            description: "Synthesize and place a multi-line YMM-style dialogue script sequentially using VOICEVOX, automatically spacing voice, subtitles, and portraits.",
+            description: "Synthesize and place a multi-line YMM-style dialogue script sequentially using VOICEVOX, automatically spacing voice, subtitles, and lip-synced/blinking portraits with per-line expressions.",
             input_schema: json!({
                 "type": "object",
                 "required": ["lines"],
@@ -310,7 +326,10 @@ pub fn all_tools() -> Vec<ToolDef> {
                             "properties": {
                                 "character": { "type": "string" },
                                 "text": { "type": "string" },
-                                "gap_secs": { "type": "number", "minimum": 0.0 }
+                                "gap_secs": { "type": "number", "minimum": 0.0 },
+                                "expression": { "type": "string" },
+                                "parts": { "type": "object" },
+                                "enable_layers": { "type": "array", "items": { "type": "string" } }
                             }
                         }
                     }
@@ -982,6 +1001,31 @@ pub fn dispatch_tool(
             "voicevox_url": session.project().voicevox_url,
             "characters": session.project().characters,
         }))),
+        "inspect_portrait" => {
+            let rig = if let Some(path_str) = args.get("path").and_then(Value::as_str) {
+                detect_portrait_rig(PathBuf::from(path_str))
+            } else if let Some(ch_name) = args.get("character").and_then(Value::as_str) {
+                let ch = session
+                    .project()
+                    .find_character(ch_name)
+                    .ok_or_else(|| ToolboxError::InvalidArg(format!("character not found: {ch_name}")))?;
+                ch.portrait_rig
+                    .clone()
+                    .or_else(|| ch.portrait_path.clone().map(detect_portrait_rig))
+                    .ok_or_else(|| ToolboxError::InvalidArg("character has no portrait configured".into()))?
+            } else {
+                return Err(ToolboxError::InvalidArg("provide 'character' or 'path'".into()));
+            };
+            let info = renderer
+                .inspect_portrait_rig(&rig)
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "format": info.format,
+                "width": info.width,
+                "height": info.height,
+                "groups": info.groups,
+            })))
+        }
         "add_character" => {
             let name = req_str(&args, "name")?.to_string();
             let speaker_id = req_u64(&args, "speaker_id")? as u32;
@@ -994,6 +1038,14 @@ pub fn dispatch_tool(
                     .map(|c| c.subtitle_color)
                     .unwrap_or([1.0, 1.0, 1.0, 1.0])
             };
+            let new_portrait_path = args
+                .get("portrait_path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from);
+            let portrait_rig = new_portrait_path
+                .clone()
+                .map(detect_portrait_rig)
+                .or_else(|| existing.as_ref().and_then(|c| c.portrait_rig.clone()));
             let character = Character {
                 id: existing
                     .as_ref()
@@ -1029,11 +1081,13 @@ pub fn dispatch_tool(
                     .and_then(Value::as_f64)
                     .map(|v| v as f32)
                     .unwrap_or_else(|| existing.as_ref().map(|c| c.font_size).unwrap_or(52.0)),
-                portrait_path: args
-                    .get("portrait_path")
-                    .and_then(Value::as_str)
-                    .map(PathBuf::from)
+                portrait_path: new_portrait_path
                     .or_else(|| existing.as_ref().and_then(|c| c.portrait_path.clone())),
+                portrait_rig,
+                expressions: existing
+                    .as_ref()
+                    .map(|c| c.expressions.clone())
+                    .unwrap_or_default(),
                 portrait_x: args
                     .get("portrait_x")
                     .and_then(Value::as_f64)
@@ -1069,6 +1123,12 @@ pub fn dispatch_tool(
                 .get("gap_secs")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.25);
+            let expression = args
+                .get("expression")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let parts = parse_string_map(args.get("parts"));
+            let enable_layers = parse_string_vec(args.get("enable_layers"));
 
             let placed = synthesize_and_place_dialogue(
                 session,
@@ -1078,6 +1138,9 @@ pub fn dispatch_tool(
                     text,
                     start_frame,
                     gap_secs,
+                    expression,
+                    parts,
+                    enable_layers,
                 },
             )
             .map_err(|e| ToolboxError::Session(e.to_string()))?;
@@ -1127,6 +1190,12 @@ pub fn dispatch_tool(
                     .get("gap_secs")
                     .and_then(Value::as_f64)
                     .unwrap_or(default_gap);
+                let expression = line
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                let parts = parse_string_map(line.get("parts"));
+                let enable_layers = parse_string_vec(line.get("enable_layers"));
 
                 let placed = synthesize_and_place_dialogue(
                     session,
@@ -1136,6 +1205,9 @@ pub fn dispatch_tool(
                         text,
                         start_frame: next_start.take(),
                         gap_secs: gap,
+                        expression,
+                        parts,
+                        enable_layers,
                     },
                 )
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
@@ -1147,6 +1219,7 @@ pub fn dispatch_tool(
                     "duration_secs": placed.duration_secs,
                     "voice_clip_id": placed.voice_clip_id,
                     "subtitle_clip_id": placed.subtitle_clip_id,
+                    "portrait_clip_id": placed.portrait_clip_id,
                 }));
             }
 
@@ -1467,6 +1540,43 @@ fn parse_align(raw: Option<&str>) -> TextAlign {
         Some("right") => TextAlign::Right,
         _ => TextAlign::Center,
     }
+}
+
+fn detect_portrait_rig(path: PathBuf) -> PortraitRigKind {
+    if path.is_dir() {
+        PortraitRigKind::YmmFolder { root_dir: path }
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("psd"))
+        .unwrap_or(false)
+    {
+        PortraitRigKind::PsdFile { path }
+    } else {
+        PortraitRigKind::StaticImage { path }
+    }
+}
+
+fn parse_string_map(val: Option<&Value>) -> Option<BTreeMap<String, String>> {
+    let obj = val?.as_object()?;
+    let mut map = BTreeMap::new();
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            map.insert(k.clone(), s.to_string());
+        }
+    }
+    Some(map)
+}
+
+fn parse_string_vec(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_rgba(args: &Value, key: &str) -> Result<[f32; 4], ToolboxError> {

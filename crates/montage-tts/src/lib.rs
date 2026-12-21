@@ -70,6 +70,17 @@ impl Default for TtsParams {
     }
 }
 
+/// One timed vowel span extracted from a VOICEVOX `audio_query` response.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoraTiming {
+    /// Span start time in seconds (scaled by `speedScale`).
+    pub start_secs: f64,
+    /// Span end time in seconds (scaled by `speedScale`).
+    pub end_secs: f64,
+    /// VOICEVOX vowel token (`"a"`, `"i"`, `"u"`, `"e"`, `"o"`, `"N"`, or `"pau"`).
+    pub vowel: String,
+}
+
 /// Synthesized WAV output and measured timing metadata.
 #[derive(Debug, Clone)]
 pub struct SynthesizedSpeech {
@@ -81,6 +92,8 @@ pub struct SynthesizedSpeech {
     pub sample_rate: u32,
     /// Channel count.
     pub channels: u16,
+    /// Timed vowel/mora spans for frame-accurate lip-sync.
+    pub lip_sync: Vec<MoraTiming>,
 }
 
 /// Pluggable TTS backend trait (currently implemented by [`VoicevoxClient`]).
@@ -193,6 +206,8 @@ impl TtsBackend for VoicevoxClient {
             );
         }
 
+        let lip_sync = extract_lip_sync_from_query(&audio_query);
+
         // 2. POST /synthesis?speaker=...
         let synth_url = format!("{}/synthesis?speaker={speaker_id}", self.base_url);
         let mut synth_resp = ureq::post(&synth_url)
@@ -209,8 +224,71 @@ impl TtsBackend for VoicevoxClient {
             .read_to_vec()
             .map_err(|e| TtsError::Protocol(e.to_string()))?;
 
-        measure_wav(wav_bytes)
+        let mut speech = measure_wav(wav_bytes)?;
+        speech.lip_sync = lip_sync;
+        Ok(speech)
     }
+}
+
+/// Extracts timed vowel spans from a VOICEVOX `/audio_query` JSON payload, accounting for `speedScale`.
+pub fn extract_lip_sync_from_query(query: &Value) -> Vec<MoraTiming> {
+    let speed = query
+        .get("speedScale")
+        .and_then(Value::as_f64)
+        .filter(|s| *s > 0.0)
+        .unwrap_or(1.0);
+    let mut cursor = query
+        .get("prePhonemeLength")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        / speed;
+
+    let mut out = Vec::new();
+    let Some(phrases) = query.get("accent_phrases").and_then(Value::as_array) else {
+        return out;
+    };
+
+    for phrase in phrases {
+        if let Some(moras) = phrase.get("moras").and_then(Value::as_array) {
+            for mora in moras {
+                let cons = mora
+                    .get("consonant_length")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    / speed;
+                let vow_len = mora
+                    .get("vowel_length")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    / speed;
+                let vowel = mora
+                    .get("vowel")
+                    .and_then(Value::as_str)
+                    .unwrap_or("pau")
+                    .to_string();
+                let start = cursor + cons;
+                let end = start + vow_len;
+                if vow_len > 0.0 {
+                    out.push(MoraTiming {
+                        start_secs: start,
+                        end_secs: end,
+                        vowel,
+                    });
+                }
+                cursor = end;
+            }
+        }
+        if let Some(pause) = phrase.get("pause_mora").and_then(Value::as_object) {
+            let pause_len = pause
+                .get("vowel_length")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                / speed;
+            cursor += pause_len;
+        }
+    }
+
+    out
 }
 
 /// Parses a WAV buffer to determine its exact duration, sample rate, and channel count.
@@ -228,6 +306,7 @@ pub fn measure_wav(wav_bytes: Vec<u8>) -> Result<SynthesizedSpeech, TtsError> {
         duration_secs,
         sample_rate,
         channels,
+        lip_sync: Vec::new(),
     })
 }
 

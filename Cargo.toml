@@ -50,6 +50,7 @@ dirs = "6"
 env_logger = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 log = "0.4"
+psd = "0.3"
 rfd = "0.15"
 schemars = "1"
 serde = { version = "1.0", features = ["derive"] }

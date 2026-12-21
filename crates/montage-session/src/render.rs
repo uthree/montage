@@ -17,6 +17,7 @@ use montage_media::{
 };
 
 use crate::error::SessionError;
+use crate::portrait::{PortraitComposer, PortraitRigInfo};
 
 /// Options controlling video export.
 #[derive(Debug, Clone)]
@@ -74,6 +75,7 @@ const MAX_VIDEO_FRAME_CACHE: usize = 96;
 pub struct RenderEngine {
     compositor: Option<GpuCompositor>,
     text_rasterizer: TextRasterizer,
+    portrait_composer: PortraitComposer,
     ffmpeg_paths: Option<FfmpegPaths>,
     still_cache: HashMap<AssetId, DecodedFrame>,
     video_cache: HashMap<(AssetId, u64, u32, u32), DecodedFrame>,
@@ -95,6 +97,7 @@ impl RenderEngine {
         Self {
             compositor: None,
             text_rasterizer: TextRasterizer::new(),
+            portrait_composer: PortraitComposer::new(),
             ffmpeg_paths,
             still_cache: HashMap::new(),
             video_cache: HashMap::new(),
@@ -111,6 +114,15 @@ impl RenderEngine {
         self.video_cache_order.clear();
         self.stream_decoders.clear();
         self.audio_pcm_cache.clear();
+        self.portrait_composer.clear();
+    }
+
+    /// Inspects a standing-character rig (YMM4 folder, `.psd` file, or static image) for its parts/layers.
+    pub fn inspect_portrait_rig(
+        &mut self,
+        rig: &montage_core::PortraitRigKind,
+    ) -> Result<PortraitRigInfo, SessionError> {
+        self.portrait_composer.inspect_rig(rig)
     }
 
     /// Analyzes an asset's audio track for silence and active speech segments (for AI rough cuts).
@@ -350,6 +362,23 @@ impl RenderEngine {
                             color: clip.color,
                             fit: LayerFit::Native,
                         });
+                    }
+                    ClipSource::Portrait(portrait) => {
+                        let local_secs = frames_to_secs(frame - clip.start_frame, fps);
+                        if let Ok(pf) =
+                            self.portrait_composer
+                                .render_portrait(clip.id.as_str(), portrait, local_secs)
+                        {
+                            prepared.push(PreparedLayer {
+                                width: pf.width,
+                                height: pf.height,
+                                rgba: pf.rgba,
+                                transform: scaled_transform,
+                                effective_opacity,
+                                color: clip.color,
+                                fit: LayerFit::Contain,
+                            });
+                        }
                     }
                     ClipSource::Media {
                         asset_id,

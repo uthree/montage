@@ -1,10 +1,12 @@
 //! YMM-style dialogue synthesis and automatic voice + subtitle + portrait placement.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use montage_core::{
-    AssetId, AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, MediaAsset,
-    MediaKind, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, secs_to_frames,
+    AssetId, AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, LipSyncSpan,
+    MediaAsset, MediaKind, PortraitClip, PortraitExpression, PortraitRigKind, TextAlign,
+    TextOverlay, TrackId, TrackKind, Transform2D, Vowel, secs_to_frames,
 };
 use montage_tts::{TtsBackend, TtsParams, TtsSpeaker, VoicevoxClient};
 
@@ -24,6 +26,12 @@ pub struct DialogueLineRequest {
     pub start_frame: Option<u64>,
     /// Gap inserted before an auto-appended line in seconds (e.g., `0.2`).
     pub gap_secs: f64,
+    /// Optional expression preset name (e.g., `"happy"`, `"angry"`).
+    pub expression: Option<String>,
+    /// Optional per-part / per-group overrides for this line (e.g., `{"目": "01", "眉": "02"}`).
+    pub parts: Option<BTreeMap<String, String>>,
+    /// Optional additional PSD layers to enable for this line (e.g., `["頬染め"]`).
+    pub enable_layers: Vec<String>,
 }
 
 /// Summary of a synthesized and placed dialogue line.
@@ -118,6 +126,32 @@ pub fn synthesize_and_place_dialogue(
         channels: Some(synth.channels),
     };
 
+    // Ensure Portraits track sits beneath Subtitles so subtitles always render on top of characters.
+    let resolved_rig = character.portrait_rig.clone().or_else(|| {
+        character
+            .portrait_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| {
+                let is_psd = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("psd"))
+                    .unwrap_or(false);
+                if is_psd {
+                    PortraitRigKind::PsdFile { path: p.clone() }
+                } else {
+                    PortraitRigKind::StaticImage { path: p.clone() }
+                }
+            })
+    });
+
+    let portrait_track_id = if resolved_rig.is_some() {
+        Some(ensure_track(session, TrackKind::Video, "Portraits")?)
+    } else {
+        None
+    };
+
     let voice_track_id = ensure_track(session, TrackKind::Audio, "Voice")?;
     let subtitle_track_id = ensure_track(session, TrackKind::Video, "Subtitles")?;
 
@@ -181,42 +215,58 @@ pub fn synthesize_and_place_dialogue(
         audio: AudioParams::default(),
     };
 
-    // Optional standing portrait clip if the character has a valid portrait image path.
-    let mut portrait_asset = None;
-    let mut portrait_track_id = None;
+    // Dynamic standing portrait clip with VOICEVOX phoneme lip-sync, expression, and automatic blinking.
     let mut portrait_clip = None;
     let mut portrait_clip_id = None;
 
-    if let Some(ref p_path) = character.portrait_path
-        && p_path.is_file()
-    {
-        let existing_id = session
-            .project()
-            .assets
+    if let (Some(rig), Some(_)) = (resolved_rig, portrait_track_id.as_ref()) {
+        let mut expression = req
+            .expression
+            .as_deref()
+            .and_then(|name| character.expressions.get(name).cloned())
+            .unwrap_or_else(|| PortraitExpression {
+                name: req
+                    .expression
+                    .clone()
+                    .unwrap_or_else(|| "normal".to_string()),
+                ..PortraitExpression::default()
+            });
+        if let Some(ref overrides) = req.parts {
+            for (k, v) in overrides {
+                expression.parts.insert(k.clone(), v.clone());
+            }
+        }
+        if !req.enable_layers.is_empty() {
+            expression.enable_layers.extend(req.enable_layers.clone());
+        }
+
+        let lip_sync: Vec<LipSyncSpan> = synth
+            .lip_sync
             .iter()
-            .find(|a| &a.path == p_path)
-            .map(|a| a.id.clone());
+            .map(|m| {
+                let vowel = Vowel::from_voicevox(&m.vowel);
+                LipSyncSpan {
+                    start_secs: m.start_secs,
+                    end_secs: m.end_secs,
+                    vowel,
+                    openness: vowel.openness(),
+                }
+            })
+            .collect();
 
-        let p_asset_id = if let Some(id) = existing_id {
-            id
-        } else {
-            let probed = renderer.probe_asset(p_path)?;
-            let id = probed.id.clone();
-            portrait_asset = Some(probed);
-            id
-        };
-
-        let p_tid = ensure_track(session, TrackKind::Video, "Portraits")?;
         let p_cid = ClipId::new();
         portrait_clip_id = Some(p_cid.clone());
-        portrait_track_id = Some(p_tid);
         portrait_clip = Some(Clip {
             id: p_cid,
-            name: format!("Portrait: {}", character.name),
-            source: ClipSource::Media {
-                asset_id: p_asset_id,
-                source_in_frame: 0,
-            },
+            name: format!("Portrait: {} ({})", character.name, expression.name),
+            source: ClipSource::Portrait(PortraitClip {
+                character_id: character.id.clone(),
+                rig,
+                expression,
+                lip_sync,
+                blink_enabled: true,
+                blink_interval_secs: 3.5,
+            }),
             start_frame,
             duration_frames,
             transform: Transform2D {
@@ -233,6 +283,7 @@ pub fn synthesize_and_place_dialogue(
         });
     }
 
+    let _ = renderer;
     session.apply(EditCommand::PlaceDialogueLine(Box::new(
         crate::command::PlaceDialoguePayload {
             voice_asset,
@@ -240,7 +291,7 @@ pub fn synthesize_and_place_dialogue(
             voice_clip,
             subtitle_track_id,
             subtitle_clip,
-            portrait_asset,
+            portrait_asset: None,
             portrait_track_id,
             portrait_clip,
         },

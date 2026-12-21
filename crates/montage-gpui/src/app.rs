@@ -31,8 +31,8 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
-    AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, TextAlign, TextOverlay,
-    TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
+    AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, PortraitRigKind, TextAlign,
+    TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
 };
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::install_command;
@@ -706,12 +706,22 @@ impl MontageApp {
             return;
         };
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Portrait Image", &["png", "webp", "jpg", "jpeg"])
+            .add_filter("Portrait (PSD / Image)", &["psd", "png", "webp", "jpg", "jpeg"])
             .pick_file()
         else {
             return;
         };
+        let is_psd = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.eq_ignore_ascii_case("psd"))
+            .unwrap_or(false);
         ch.portrait_path = Some(path.clone());
+        ch.portrait_rig = Some(if is_psd {
+            PortraitRigKind::PsdFile { path: path.clone() }
+        } else {
+            PortraitRigKind::StaticImage { path: path.clone() }
+        });
         let name = ch.name.clone();
         if self
             .session
@@ -719,6 +729,34 @@ impl MontageApp {
             .is_ok()
         {
             self.status_message = format!("Set portrait for {name}: {}", path.display());
+        }
+        cx.notify();
+    }
+
+    fn action_set_character_ymm_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(mut ch) = self
+            .session
+            .project()
+            .characters
+            .get(self.selected_character_idx)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        ch.portrait_path = Some(dir.clone());
+        ch.portrait_rig = Some(PortraitRigKind::YmmFolder {
+            root_dir: dir.clone(),
+        });
+        let name = ch.name.clone();
+        if self
+            .session
+            .apply(EditCommand::UpsertCharacter { character: ch })
+            .is_ok()
+        {
+            self.status_message = format!("Set YMM4 portrait folder for {name}: {}", dir.display());
         }
         cx.notify();
     }
@@ -745,6 +783,9 @@ impl MontageApp {
                 text,
                 start_frame: None,
                 gap_secs: 0.25,
+                expression: None,
+                parts: None,
+                enable_layers: Vec::new(),
             },
         ) {
             Ok(placed) => {
@@ -1968,11 +2009,25 @@ impl MontageApp {
                             .color(TextColor::Muted),
                     )
                     .child(
-                        Button::new("btn-portrait", "Set Portrait")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.action_set_character_portrait(cx)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Button::new("btn-portrait", "PSD / PNG")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.action_set_character_portrait(cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("btn-ymm-dir", "YMM4 Folder")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.action_set_character_ymm_folder(cx)
+                                    })),
                             ),
                     ),
             )
