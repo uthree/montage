@@ -1,13 +1,15 @@
 //! Undoable edit commands for [`crate::Session`].
 
 use montage_core::{
-    AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipId, ColorGrade,
-    DuckingConfig, FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind, Transform2D,
+    AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipAnimation, ClipId,
+    ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind,
+    Transform2D, Transition,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
 /// so GUI interactions, CLI scripts, and live AI agents share one consistent Undo history.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum EditCommand {
     /// Rename the project.
     RenameProject {
@@ -133,6 +135,20 @@ pub enum EditCommand {
         /// New text overlay settings.
         text: TextOverlay,
     },
+    /// Replace a clip's keyframe animation tracks.
+    UpdateClipAnimation {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New keyframe animation.
+        animation: ClipAnimation,
+    },
+    /// Replace a clip's entry transition.
+    UpdateClipTransition {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New entry transition (`None` clears transition).
+        transition_in: Option<Transition>,
+    },
     /// Cut a timeline range `[start_frame, end_frame)` across tracks, optionally rippling later clips left.
     CutRange {
         /// Inclusive start frame of the cut.
@@ -213,6 +229,8 @@ impl EditCommand {
             Self::UpdateClipVideoFade { .. } => "Update fade",
             Self::UpdateClipAudio { .. } => "Update audio",
             Self::UpdateClipText { .. } => "Update text overlay",
+            Self::UpdateClipAnimation { .. } => "Update clip animation",
+            Self::UpdateClipTransition { .. } => "Update clip transition",
             Self::CutRange { .. } => "Cut timeline range",
             Self::AddBatchClips { .. } => "Add clips",
             Self::UpsertCharacter { .. } => "Update character",

@@ -6,9 +6,10 @@ use std::path::PathBuf;
 use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
-    AssetId, AudioParams, Character, CharacterId, Clip, ClipId, ClipSource, ColorGrade,
-    DuckingConfig, FadeEnvelope, PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind,
-    Transform2D, format_timecode, frames_to_secs, secs_to_frames,
+    AssetId, AudioParams, Character, CharacterId, Clip, ClipAnimation, ClipId, ClipSource,
+    ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, PortraitRigKind, TextAlign,
+    TextOverlay, TrackId, TrackKind, Transform2D, Transition, TransitionKind, format_timecode,
+    frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
 use montage_session::{
@@ -471,6 +472,41 @@ pub fn all_tools() -> Vec<ToolDef> {
             safety: ToolSafety::ReversibleEdit,
         },
         ToolDef {
+            name: "set_clip_animation",
+            description: "Set keyframe animations on a clip using a preset ('none', 'bounce_in', 'slide_up', 'zoom_in', 'slide_left') or custom keyframe arrays.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "preset": { "type": "string", "enum": ["none", "bounce_in", "slide_up", "zoom_in", "slide_left"] },
+                    "duration_frames": { "type": "integer", "minimum": 1, "default": 15 },
+                    "x": { "type": "array" },
+                    "y": { "type": "array" },
+                    "scale_x": { "type": "array" },
+                    "scale_y": { "type": "array" },
+                    "rotation_deg": { "type": "array" },
+                    "opacity": { "type": "array" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "set_clip_transition",
+            description: "Set an entry transition on a clip ('none', 'cross_dissolve', 'slide_left', 'slide_right', 'slide_up', 'zoom_in').",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id", "kind"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["none", "cross_dissolve", "slide_left", "slide_right", "slide_up", "zoom_in"] },
+                    "duration_frames": { "type": "integer", "minimum": 1, "default": 15 },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "bounce_out"], "default": "ease_out" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
             name: "set_clip_audio",
             description: "Set a clip's audio volume (0..2), mute flag, and audio fades.",
             input_schema: json!({
@@ -858,6 +894,8 @@ pub fn dispatch_tool(
                 transform: Transform2D::default(),
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                animation: ClipAnimation::default(),
+                transition_in: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -914,6 +952,8 @@ pub fn dispatch_tool(
                 },
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                animation: ClipAnimation::default(),
+                transition_in: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -996,6 +1036,8 @@ pub fn dispatch_tool(
                     },
                     color: ColorGrade::default(),
                     video_fade: FadeEnvelope::default(),
+                animation: ClipAnimation::default(),
+                transition_in: None,
                     audio: AudioParams::default(),
                 });
             }
@@ -1345,6 +1387,8 @@ pub fn dispatch_tool(
                 transform: Transform2D::default(),
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                animation: ClipAnimation::default(),
+                transition_in: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1483,6 +1527,97 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "clip_id": clip_id, "video_fade": fade })))
+        }
+        "set_clip_animation" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let (_, clip) = session
+                .project()
+                .find_clip(&clip_id)
+                .ok_or_else(|| ToolboxError::InvalidArg(format!("clip not found: {clip_id}")))?;
+            let dur = args
+                .get("duration_frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .max(1);
+            let mut animation = if let Some(preset) = args.get("preset").and_then(Value::as_str) {
+                match preset {
+                    "none" => ClipAnimation::default(),
+                    "bounce_in" => ClipAnimation::bounce_in(dur),
+                    "slide_up" => ClipAnimation::slide_up_in(dur, 48.0),
+                    "zoom_in" => ClipAnimation::zoom_in(clip.duration_frames.max(2), 1.0, 1.15),
+                    "slide_left" => ClipAnimation::slide_left_in(dur, 120.0),
+                    other => {
+                        return Err(ToolboxError::InvalidArg(format!(
+                            "unknown animation preset: {other}"
+                        )));
+                    }
+                }
+            } else {
+                clip.animation.clone()
+            };
+            if let Some(v) = args.get("x") {
+                animation.x = parse_keyframes(v)?;
+            }
+            if let Some(v) = args.get("y") {
+                animation.y = parse_keyframes(v)?;
+            }
+            if let Some(v) = args.get("scale_x") {
+                animation.scale_x = parse_keyframes(v)?;
+            }
+            if let Some(v) = args.get("scale_y") {
+                animation.scale_y = parse_keyframes(v)?;
+            }
+            if let Some(v) = args.get("rotation_deg") {
+                animation.rotation_deg = parse_keyframes(v)?;
+            }
+            if let Some(v) = args.get("opacity") {
+                animation.opacity = parse_keyframes(v)?;
+            }
+            session
+                .apply(EditCommand::UpdateClipAnimation {
+                    clip_id: clip_id.clone(),
+                    animation: animation.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "animation": animation })))
+        }
+        "set_clip_transition" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let kind = match req_str(&args, "kind")? {
+                "none" => TransitionKind::None,
+                "cross_dissolve" => TransitionKind::CrossDissolve,
+                "slide_left" => TransitionKind::SlideLeft,
+                "slide_right" => TransitionKind::SlideRight,
+                "slide_up" => TransitionKind::SlideUp,
+                "zoom_in" => TransitionKind::ZoomIn,
+                other => {
+                    return Err(ToolboxError::InvalidArg(format!(
+                        "unknown transition kind: {other}"
+                    )));
+                }
+            };
+            let duration_frames = args
+                .get("duration_frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .max(1);
+            let easing = parse_easing(args.get("easing").and_then(Value::as_str));
+            let transition_in = if kind == TransitionKind::None {
+                None
+            } else {
+                Some(Transition {
+                    kind,
+                    duration_frames,
+                    easing,
+                })
+            };
+            session
+                .apply(EditCommand::UpdateClipTransition {
+                    clip_id: clip_id.clone(),
+                    transition_in,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "transition_in": transition_in })))
         }
         "set_clip_audio" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -1686,6 +1821,42 @@ fn parse_string_vec(val: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_easing(raw: Option<&str>) -> Easing {
+    match raw.unwrap_or("ease_out") {
+        "linear" => Easing::Linear,
+        "ease_in" => Easing::EaseIn,
+        "ease_in_out" => Easing::EaseInOut,
+        "bounce_out" => Easing::BounceOut,
+        _ => Easing::EaseOut,
+    }
+}
+
+fn parse_keyframes(val: &Value) -> Result<Vec<Keyframe>, ToolboxError> {
+    let arr = val
+        .as_array()
+        .ok_or_else(|| ToolboxError::InvalidArg("keyframes must be an array".into()))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let frame = item
+            .get("frame")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ToolboxError::InvalidArg("keyframe missing integer 'frame'".into()))?;
+        let value = item
+            .get("value")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| ToolboxError::InvalidArg("keyframe missing number 'value'".into()))?
+            as f32;
+        let easing = parse_easing(item.get("easing").and_then(Value::as_str));
+        out.push(Keyframe {
+            frame,
+            value,
+            easing,
+        });
+    }
+    out.sort_by_key(|k| k.frame);
+    Ok(out)
 }
 
 fn parse_rgba(args: &Value, key: &str) -> Result<[f32; 4], ToolboxError> {

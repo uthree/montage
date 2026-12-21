@@ -186,6 +186,8 @@ pub fn synthesize_and_place_dialogue(
         transform: Transform2D::default(),
         color: ColorGrade::default(),
         video_fade: FadeEnvelope::default(),
+        animation: montage_core::ClipAnimation::default(),
+        transition_in: None,
         audio: AudioParams::default(),
     };
 
@@ -216,6 +218,8 @@ pub fn synthesize_and_place_dialogue(
         },
         color: ColorGrade::default(),
         video_fade: FadeEnvelope::default(),
+        animation: montage_core::ClipAnimation::default(),
+        transition_in: None,
         audio: AudioParams::default(),
     };
 
@@ -283,6 +287,8 @@ pub fn synthesize_and_place_dialogue(
             },
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+        animation: montage_core::ClipAnimation::default(),
+        transition_in: None,
             audio: AudioParams::default(),
         });
     }

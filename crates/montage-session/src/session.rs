@@ -424,6 +424,8 @@ fn apply_to_project(
                 transform: original.transform,
                 color: original.color,
                 video_fade: original.video_fade,
+                animation: original.animation.clone(),
+                transition_in: None,
                 audio: original.audio,
             };
             let right_id = right_clip.id.clone();
@@ -477,6 +479,23 @@ fn apply_to_project(
                 .find_clip_mut(&clip_id)
                 .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
             clip.audio = audio;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipAnimation { clip_id, animation } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.animation = animation;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipTransition {
+            clip_id,
+            transition_in,
+        } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.transition_in = transition_in;
             outcome.clip_id = Some(clip_id);
         }
         EditCommand::UpdateClipText { clip_id, text } => {
@@ -685,6 +704,8 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            animation: montage_core::ClipAnimation::default(),
+            transition_in: None,
             audio: AudioParams::default(),
         }
     }

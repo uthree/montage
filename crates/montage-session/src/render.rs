@@ -360,14 +360,18 @@ impl RenderEngine {
                 if !clip.contains_frame(frame) {
                     continue;
                 }
-                let effective_opacity = clip.effective_opacity(frame);
+                let (eval_transform, effective_opacity) = clip.evaluate_visual(
+                    frame,
+                    project.canvas.width as f32,
+                    project.canvas.height as f32,
+                );
                 if effective_opacity <= 0.0 {
                     continue;
                 }
                 let scaled_transform = Transform2D {
-                    x: clip.transform.x * scale_ratio,
-                    y: clip.transform.y * scale_ratio,
-                    ..clip.transform
+                    x: eval_transform.x * scale_ratio,
+                    y: eval_transform.y * scale_ratio,
+                    ..eval_transform
                 };
 
                 match &clip.source {

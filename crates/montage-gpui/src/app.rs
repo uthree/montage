@@ -146,6 +146,8 @@ impl MontageApp {
                     fade_in_frames: 15,
                     fade_out_frames: 15,
                 },
+                animation: montage_core::ClipAnimation::default(),
+                transition_in: None,
                 audio: AudioParams::default(),
             };
             let starter_id = starter.id.clone();
@@ -562,6 +564,8 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            animation: montage_core::ClipAnimation::default(),
+            transition_in: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -601,6 +605,8 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            animation: montage_core::ClipAnimation::default(),
+            transition_in: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -650,6 +656,8 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            animation: montage_core::ClipAnimation::default(),
+            transition_in: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -1832,6 +1840,91 @@ impl MontageApp {
                             cx,
                         );
                     })),
+            )
+            .child(SectionHeader::new("Animation & Transition"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("anim-none", "None")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipAnimation {
+                                        clip_id: c.id.clone(),
+                                        animation: montage_core::ClipAnimation::default(),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("anim-bounce", "Bounce")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipAnimation {
+                                        clip_id: c.id.clone(),
+                                        animation: montage_core::ClipAnimation::bounce_in(15),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("anim-slide", "Slide Up")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipAnimation {
+                                        clip_id: c.id.clone(),
+                                        animation: montage_core::ClipAnimation::slide_up_in(15, 48.0),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("anim-zoom", "Ken Burns")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipAnimation {
+                                        clip_id: c.id.clone(),
+                                        animation: montage_core::ClipAnimation::zoom_in(
+                                            c.duration_frames.max(2),
+                                            1.0,
+                                            1.15,
+                                        ),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("tr-dissolve", "Dissolve In")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipTransition {
+                                        clip_id: c.id.clone(),
+                                        transition_in: Some(montage_core::Transition {
+                                            kind: montage_core::TransitionKind::CrossDissolve,
+                                            duration_frames: 15,
+                                            easing: montage_core::Easing::EaseOut,
+                                        }),
+                                    },
+                                    cx,
+                                );
+                            })),
+                    ),
             )
             .child(SectionHeader::new(self.tr(Key::InspectorAudio)))
             .child(

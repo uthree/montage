@@ -446,6 +446,264 @@ impl Default for AudioParams {
     }
 }
 
+/// Easing curve for keyframe interpolation and clip transitions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing {
+    /// Constant speed interpolation.
+    Linear,
+    /// Slow start, fast end (cubic).
+    EaseIn,
+    /// Fast start, smooth settle (cubic).
+    #[default]
+    EaseOut,
+    /// Smooth acceleration and deceleration (cubic).
+    EaseInOut,
+    /// Playful overshoot bounce settle (great for standing portraits).
+    BounceOut,
+}
+
+impl Easing {
+    /// Applies the easing curve to a normalized progress `t` in `0.0..=1.0`.
+    pub fn apply(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t * t,
+            Self::EaseOut => {
+                let u = 1.0 - t;
+                1.0 - u * u * u
+            }
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    let u = -2.0 * t + 2.0;
+                    1.0 - (u * u * u) / 2.0
+                }
+            }
+            Self::BounceOut => {
+                let n1 = 7.5625_f32;
+                let d1 = 2.75_f32;
+                if t < 1.0 / d1 {
+                    n1 * t * t
+                } else if t < 2.0 / d1 {
+                    let u = t - 1.5 / d1;
+                    n1 * u * u + 0.75
+                } else if t < 2.5 / d1 {
+                    let u = t - 2.25 / d1;
+                    n1 * u * u + 0.9375
+                } else {
+                    let u = t - 2.625 / d1;
+                    n1 * u * u + 0.984_375
+                }
+            }
+        }
+    }
+}
+
+/// Single scalar keyframe positioned at a clip-local frame offset.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Keyframe {
+    /// Frame offset relative to the clip's `start_frame`.
+    pub frame: u64,
+    /// Target property value at this frame (offsets for `x`/`y`/`rotation_deg`, multipliers for `scale`/`opacity`).
+    pub value: f32,
+    /// Easing curve used when interpolating from the previous keyframe into this one.
+    #[serde(default)]
+    pub easing: Easing,
+}
+
+/// Keyframe animation tracks layered on top of a clip's base [`Transform2D`].
+///
+/// `x`, `y`, and `rotation_deg` keyframes act as additive offsets; `scale_x`, `scale_y`, and `opacity`
+/// keyframes act as multipliers (defaulting to `1.0` when empty).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipAnimation {
+    /// Additive X translation offset in canvas pixels.
+    #[serde(default)]
+    pub x: Vec<Keyframe>,
+    /// Additive Y translation offset in canvas pixels.
+    #[serde(default)]
+    pub y: Vec<Keyframe>,
+    /// Multiplicative X scale factor.
+    #[serde(default)]
+    pub scale_x: Vec<Keyframe>,
+    /// Multiplicative Y scale factor.
+    #[serde(default)]
+    pub scale_y: Vec<Keyframe>,
+    /// Additive rotation offset in degrees.
+    #[serde(default)]
+    pub rotation_deg: Vec<Keyframe>,
+    /// Multiplicative opacity factor.
+    #[serde(default)]
+    pub opacity: Vec<Keyframe>,
+}
+
+impl ClipAnimation {
+    /// Returns `true` if no keyframe tracks are populated.
+    pub fn is_empty(&self) -> bool {
+        self.x.is_empty()
+            && self.y.is_empty()
+            && self.scale_x.is_empty()
+            && self.scale_y.is_empty()
+            && self.rotation_deg.is_empty()
+            && self.opacity.is_empty()
+    }
+
+    /// YMM4-style bouncy "ぴょこっ" hop-in animation for standing portraits.
+    pub fn bounce_in(duration_frames: u64) -> Self {
+        let d = duration_frames.max(4);
+        let peak = (d / 3).max(1);
+        Self {
+            y: vec![
+                Keyframe {
+                    frame: 0,
+                    value: 28.0,
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    frame: peak,
+                    value: -18.0,
+                    easing: Easing::EaseOut,
+                },
+                Keyframe {
+                    frame: d,
+                    value: 0.0,
+                    easing: Easing::BounceOut,
+                },
+            ],
+            ..Self::default()
+        }
+    }
+
+    /// Smooth upward slide-in + fade-in for captions and overlays.
+    pub fn slide_up_in(duration_frames: u64, offset_px: f32) -> Self {
+        let d = duration_frames.max(2);
+        Self {
+            y: vec![
+                Keyframe {
+                    frame: 0,
+                    value: offset_px,
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    frame: d,
+                    value: 0.0,
+                    easing: Easing::EaseOut,
+                },
+            ],
+            opacity: vec![
+                Keyframe {
+                    frame: 0,
+                    value: 0.0,
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    frame: d,
+                    value: 1.0,
+                    easing: Easing::EaseOut,
+                },
+            ],
+            ..Self::default()
+        }
+    }
+
+    /// Smooth Ken Burns zoom across the clip duration.
+    pub fn zoom_in(duration_frames: u64, start_scale: f32, end_scale: f32) -> Self {
+        let d = duration_frames.max(2);
+        let track = vec![
+            Keyframe {
+                frame: 0,
+                value: start_scale,
+                easing: Easing::Linear,
+            },
+            Keyframe {
+                frame: d,
+                value: end_scale,
+                easing: Easing::EaseInOut,
+            },
+        ];
+        Self {
+            scale_x: track.clone(),
+            scale_y: track,
+            ..Self::default()
+        }
+    }
+
+    /// Smooth slide-in from the right edge.
+    pub fn slide_left_in(duration_frames: u64, offset_px: f32) -> Self {
+        let d = duration_frames.max(2);
+        Self {
+            x: vec![
+                Keyframe {
+                    frame: 0,
+                    value: offset_px,
+                    easing: Easing::Linear,
+                },
+                Keyframe {
+                    frame: d,
+                    value: 0.0,
+                    easing: Easing::EaseOut,
+                },
+            ],
+            ..Self::default()
+        }
+    }
+
+    /// Evaluates one sorted keyframe list at clip-local `frame`, returning `default_val` if empty.
+    pub fn eval_track(keys: &[Keyframe], frame: u64, default_val: f32) -> f32 {
+        if keys.is_empty() {
+            return default_val;
+        }
+        if frame <= keys[0].frame {
+            return keys[0].value;
+        }
+        for pair in keys.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if frame <= b.frame {
+                let span = b.frame.saturating_sub(a.frame).max(1) as f32;
+                let t = (frame.saturating_sub(a.frame) as f32 / span).clamp(0.0, 1.0);
+                let e = b.easing.apply(t);
+                return a.value + (b.value - a.value) * e;
+            }
+        }
+        keys[keys.len() - 1].value
+    }
+}
+
+/// Built-in clip entry transition style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    /// No transition.
+    #[default]
+    None,
+    /// Opacity cross-dissolve.
+    CrossDissolve,
+    /// Slide in from the right.
+    SlideLeft,
+    /// Slide in from the left.
+    SlideRight,
+    /// Slide in from the bottom.
+    SlideUp,
+    /// Scale zoom-in with opacity fade.
+    ZoomIn,
+}
+
+/// Entry transition applied at the start of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Transition {
+    /// Transition visual style.
+    pub kind: TransitionKind,
+    /// Duration in sequence frames.
+    pub duration_frames: u64,
+    /// Easing curve.
+    #[serde(default)]
+    pub easing: Easing,
+}
+
 /// A single item placed on a timeline track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Clip {
@@ -465,6 +723,12 @@ pub struct Clip {
     pub color: ColorGrade,
     /// Video fade-in / fade-out envelope (also used for cross-dissolves across overlapping layers).
     pub video_fade: FadeEnvelope,
+    /// Optional keyframe animation layered on top of `transform`.
+    #[serde(default)]
+    pub animation: ClipAnimation,
+    /// Optional entry transition applied at the start of the clip.
+    #[serde(default)]
+    pub transition_in: Option<Transition>,
     /// Audio parameters.
     pub audio: AudioParams,
 }
@@ -486,8 +750,62 @@ impl Clip {
             return 0.0;
         }
         let local = frame - self.start_frame;
-        (self.transform.opacity * self.video_fade.evaluate(local, self.duration_frames))
+        let anim_op = ClipAnimation::eval_track(&self.animation.opacity, local, 1.0);
+        (self.transform.opacity * anim_op * self.video_fade.evaluate(local, self.duration_frames))
             .clamp(0.0, 1.0)
+    }
+
+    /// Evaluates the full animated transform and effective opacity at timeline `frame`,
+    /// combining base `transform`, `animation` keyframes, `transition_in`, and `video_fade`.
+    pub fn evaluate_visual(&self, frame: u64, canvas_w: f32, canvas_h: f32) -> (Transform2D, f32) {
+        if !self.contains_frame(frame) {
+            return (self.transform, 0.0);
+        }
+        let local = frame - self.start_frame;
+        let mut t = self.transform;
+        if !self.animation.is_empty() {
+            t.x += ClipAnimation::eval_track(&self.animation.x, local, 0.0);
+            t.y += ClipAnimation::eval_track(&self.animation.y, local, 0.0);
+            t.scale_x *= ClipAnimation::eval_track(&self.animation.scale_x, local, 1.0);
+            t.scale_y *= ClipAnimation::eval_track(&self.animation.scale_y, local, 1.0);
+            t.rotation_deg += ClipAnimation::eval_track(&self.animation.rotation_deg, local, 0.0);
+        }
+
+        let mut opacity = self.effective_opacity(frame);
+
+        if let Some(tr) = self.transition_in
+            && tr.kind != TransitionKind::None
+            && tr.duration_frames > 0
+            && local < tr.duration_frames
+        {
+            let raw = (local as f32 / tr.duration_frames as f32).clamp(0.0, 1.0);
+            let p = tr.easing.apply(raw);
+            let inv = 1.0 - p;
+            match tr.kind {
+                TransitionKind::None => {}
+                TransitionKind::CrossDissolve => {
+                    opacity *= p;
+                }
+                TransitionKind::SlideLeft => {
+                    t.x += canvas_w * inv;
+                }
+                TransitionKind::SlideRight => {
+                    t.x -= canvas_w * inv;
+                }
+                TransitionKind::SlideUp => {
+                    t.y += canvas_h * 0.35 * inv;
+                    opacity *= p;
+                }
+                TransitionKind::ZoomIn => {
+                    let s = 0.75 + 0.25 * p;
+                    t.scale_x *= s;
+                    t.scale_y *= s;
+                    opacity *= p;
+                }
+            }
+        }
+
+        (t, opacity.clamp(0.0, 1.0))
     }
 }
 
@@ -812,5 +1130,40 @@ mod tests {
         let p = Project::new("Demo");
         assert_eq!(p.tracks.len(), 3);
         assert_eq!(p.duration_frames(), 0);
+    }
+
+    #[test]
+    fn evaluates_keyframe_animation_and_entry_transition() {
+        let clip = Clip {
+            id: ClipId::new(),
+            name: "Animated".into(),
+            source: ClipSource::Color {
+                rgba: [1.0, 0.0, 0.0, 1.0],
+            },
+            start_frame: 10,
+            duration_frames: 60,
+            transform: Transform2D::default(),
+            color: ColorGrade::default(),
+            video_fade: FadeEnvelope::default(),
+            animation: ClipAnimation::bounce_in(15),
+            transition_in: Some(Transition {
+                kind: TransitionKind::CrossDissolve,
+                duration_frames: 10,
+                easing: Easing::Linear,
+            }),
+            audio: AudioParams::default(),
+        };
+
+        let (t0, op0) = clip.evaluate_visual(10, 1920.0, 1080.0);
+        assert!((t0.y - 28.0).abs() < 1e-4);
+        assert!((op0 - 0.0).abs() < 1e-4);
+
+        let (t5, op5) = clip.evaluate_visual(15, 1920.0, 1080.0);
+        assert!(t5.y < 0.0, "bounce_in should hop upward at peak, got {}", t5.y);
+        assert!((op5 - 0.5).abs() < 1e-4);
+
+        let (t30, op30) = clip.evaluate_visual(40, 1920.0, 1080.0);
+        assert!((t30.y - 0.0).abs() < 1e-4);
+        assert!((op30 - 1.0).abs() < 1e-4);
     }
 }

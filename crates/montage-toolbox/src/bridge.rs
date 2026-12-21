@@ -40,6 +40,8 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "set_clip_transform",
     "set_clip_color",
     "set_clip_fade",
+    "set_clip_animation",
+    "set_clip_transition",
     "set_clip_audio",
     "set_clip_text",
     "seek_playhead",
