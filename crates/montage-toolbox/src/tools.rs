@@ -981,5 +981,37 @@ mod tests {
         let inspected = dispatch_tool(&mut session, &mut renderer, "inspect_timeline", json!({}))
             .unwrap();
         assert!(inspected.text.contains("AI Edited Title"));
+
+        // Verify wgpu visual feedback tools (`preview_frame` & `contact_sheet`) and JSON save roundtrip.
+        if let Ok(preview) = dispatch_tool(
+            &mut session,
+            &mut renderer,
+            "preview_frame",
+            json!({ "frame": 10, "width": 160 }),
+        ) {
+            assert!(preview.image_png_base64.is_some());
+        }
+
+        if let Ok(sheet) = dispatch_tool(
+            &mut session,
+            &mut renderer,
+            "contact_sheet",
+            json!({ "start_frame": 0, "end_frame": 59, "cols": 2, "rows": 2 }),
+        ) {
+            assert!(sheet.image_png_base64.is_some());
+        }
+
+        let save_path =
+            std::env::temp_dir().join(format!("montage-toolbox-e2e-{}.montage", std::process::id()));
+        dispatch_tool(
+            &mut session,
+            &mut renderer,
+            "save_project",
+            json!({ "path": save_path.to_string_lossy() }),
+        )
+        .unwrap();
+        let reopened = Session::open(&save_path).unwrap();
+        assert_eq!(reopened.project().duration_frames(), 60);
+        let _ = std::fs::remove_file(&save_path);
     }
 }

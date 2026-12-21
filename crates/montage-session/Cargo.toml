@@ -8,17 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-atelier-bridge.workspace = true
-dirs.workspace = true
 image.workspace = true
-log.workspace = true
 montage-audio.workspace = true
 montage-core.workspace = true
 montage-gpu.workspace = true
-montage-i18n.workspace = true
 montage-io.workspace = true
 montage-media.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

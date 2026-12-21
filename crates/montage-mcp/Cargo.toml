@@ -14,11 +14,8 @@ path = "src/main.rs"
 [dependencies]
 atelier-bridge.workspace = true
 env_logger.workspace = true
-log.workspace = true
-montage-core.workspace = true
 montage-session.workspace = true
 montage-toolbox.workspace = true
 rmcp.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
