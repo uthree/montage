@@ -392,6 +392,7 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams {
@@ -451,6 +452,7 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),
@@ -470,6 +472,7 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),

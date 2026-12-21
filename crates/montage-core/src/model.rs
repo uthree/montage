@@ -704,6 +704,57 @@ pub struct Transition {
     pub easing: Easing,
 }
 
+/// Chroma-key (green screen / blue screen) keying parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChromaKey {
+    /// Key RGB color in `0.0..=1.0` (e.g., green `[0.0, 0.85, 0.0]`, blue `[0.0, 0.25, 0.95]`).
+    pub color: [f32; 3],
+    /// Chroma distance threshold below which pixels become fully transparent (`0.0..=1.0`, typical `0.18`).
+    pub similarity: f32,
+    /// Feather width above `similarity` for smooth anti-aliased edges (`0.0..=1.0`, typical `0.08`).
+    pub smoothness: f32,
+}
+
+impl ChromaKey {
+    /// Standard green-screen (GB) chroma key preset.
+    pub fn green_screen() -> Self {
+        Self {
+            color: [0.0, 0.85, 0.0],
+            similarity: 0.20,
+            smoothness: 0.08,
+        }
+    }
+
+    /// Standard blue-screen (BB) chroma key preset.
+    pub fn blue_screen() -> Self {
+        Self {
+            color: [0.0, 0.25, 0.95],
+            similarity: 0.20,
+            smoothness: 0.08,
+        }
+    }
+}
+
+/// GPU shader effects applied per clip (crop, rounded mask, blur, mosaic, chroma key).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipEffects {
+    /// Normalized edge crop `[left, top, right, bottom]` in `0.0..=0.49`.
+    #[serde(default)]
+    pub crop: [f32; 4],
+    /// Rounded-rectangle corner radius as a fraction of the shorter cropped edge (`0.0..=0.5`).
+    #[serde(default)]
+    pub corner_radius: f32,
+    /// Mosaic / pixelation block size in source pixels (`0.0` disables mosaic).
+    #[serde(default)]
+    pub mosaic_size: f32,
+    /// Soft blur radius in source pixels (`0.0` disables blur).
+    #[serde(default)]
+    pub blur_radius: f32,
+    /// Optional chroma-key (green/blue screen) transparency filter.
+    #[serde(default)]
+    pub chroma_key: Option<ChromaKey>,
+}
+
 /// A single item placed on a timeline track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Clip {
@@ -723,6 +774,9 @@ pub struct Clip {
     pub color: ColorGrade,
     /// Video fade-in / fade-out envelope (also used for cross-dissolves across overlapping layers).
     pub video_fade: FadeEnvelope,
+    /// GPU shader effects (crop, rounded mask, blur, mosaic, chroma key).
+    #[serde(default)]
+    pub effects: ClipEffects,
     /// Optional keyframe animation layered on top of `transform`.
     #[serde(default)]
     pub animation: ClipAnimation,
@@ -1145,6 +1199,7 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: ClipEffects::default(),
             animation: ClipAnimation::bounce_in(15),
             transition_in: Some(Transition {
                 kind: TransitionKind::CrossDissolve,

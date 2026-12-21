@@ -347,6 +347,7 @@ impl RenderEngine {
             transform: Transform2D,
             effective_opacity: f32,
             color: montage_core::ColorGrade,
+            effects: montage_core::ClipEffects,
             fit: LayerFit,
         }
 
@@ -389,6 +390,7 @@ impl RenderEngine {
                             transform: scaled_transform,
                             effective_opacity,
                             color: clip.color,
+                                        effects: clip.effects,
                             fit: LayerFit::Fill,
                         });
                     }
@@ -406,6 +408,7 @@ impl RenderEngine {
                             transform: scaled_transform,
                             effective_opacity,
                             color: clip.color,
+                                        effects: clip.effects,
                             fit: LayerFit::Native,
                         });
                     }
@@ -422,6 +425,7 @@ impl RenderEngine {
                                 transform: scaled_transform,
                                 effective_opacity,
                                 color: clip.color,
+                                        effects: clip.effects,
                                 fit: LayerFit::Contain,
                             });
                         }
@@ -449,6 +453,7 @@ impl RenderEngine {
                                         transform: scaled_transform,
                                         effective_opacity,
                                         color: clip.color,
+                                        effects: clip.effects,
                                         fit: LayerFit::Contain,
                                     });
                                 }
@@ -509,6 +514,7 @@ impl RenderEngine {
                                         transform: scaled_transform,
                                         effective_opacity,
                                         color: clip.color,
+                                        effects: clip.effects,
                                         fit: LayerFit::Contain,
                                     });
                                 }
@@ -529,6 +535,7 @@ impl RenderEngine {
                 transform: p.transform,
                 effective_opacity: p.effective_opacity,
                 color: p.color,
+                effects: p.effects,
                 fit: p.fit,
             })
             .collect();

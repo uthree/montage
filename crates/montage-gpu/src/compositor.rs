@@ -1,7 +1,7 @@
 //! Offscreen `wgpu` compositor shared by live preview and offline video export.
 
 use bytemuck::{Pod, Zeroable};
-use montage_core::{ColorGrade, Transform2D};
+use montage_core::{ClipEffects, ColorGrade, Transform2D};
 
 use crate::error::GpuError;
 
@@ -18,6 +18,10 @@ struct LayerUniforms {
     contrast: f32,
     saturation: f32,
     _pad: [f32; 3],
+    crop: [f32; 4],
+    effect_params: [f32; 4],
+    chroma_color: [f32; 4],
+    tex_and_chroma: [f32; 4],
 }
 
 /// How a layer's source texture maps onto the output canvas before user [`Transform2D`] is applied.
@@ -45,6 +49,8 @@ pub struct RenderLayer<'a> {
     pub effective_opacity: f32,
     /// Color grading parameters.
     pub color: ColorGrade,
+    /// GPU shader effects (crop, rounded mask, blur, mosaic, chroma key).
+    pub effects: ClipEffects,
     /// Sizing mode before user transform.
     pub fit: LayerFit,
 }
@@ -316,6 +322,22 @@ impl GpuCompositor {
                 LayerFit::Native => [layer.width as f32, layer.height as f32],
             };
 
+            let (chroma_enabled, chroma_color, chroma_smooth) =
+                if let Some(ck) = layer.effects.chroma_key {
+                    (
+                        1.0_f32,
+                        [
+                            ck.color[0],
+                            ck.color[1],
+                            ck.color[2],
+                            ck.similarity.clamp(0.0, 1.0),
+                        ],
+                        ck.smoothness.clamp(0.001, 1.0),
+                    )
+                } else {
+                    (0.0_f32, [0.0; 4], 0.05_f32)
+                };
+
             let uniforms = LayerUniforms {
                 canvas_size: [width as f32, height as f32],
                 draw_size,
@@ -327,6 +349,20 @@ impl GpuCompositor {
                 contrast: layer.color.contrast,
                 saturation: layer.color.saturation,
                 _pad: [0.0; 3],
+                crop: layer.effects.crop,
+                effect_params: [
+                    layer.effects.corner_radius.clamp(0.0, 0.5),
+                    layer.effects.mosaic_size.clamp(0.0, 128.0),
+                    layer.effects.blur_radius.clamp(0.0, 32.0),
+                    chroma_enabled,
+                ],
+                chroma_color,
+                tex_and_chroma: [
+                    layer.width.max(1) as f32,
+                    layer.height.max(1) as f32,
+                    chroma_smooth,
+                    0.0,
+                ],
             };
 
             let ubo = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -480,6 +516,7 @@ mod tests {
                         transform: Transform2D::default(),
                         effective_opacity: 1.0,
                         color: ColorGrade::default(),
+                        effects: ClipEffects::default(),
                         fit: LayerFit::Fill,
                     },
                     RenderLayer {
@@ -489,6 +526,7 @@ mod tests {
                         transform: Transform2D::default(),
                         effective_opacity: 1.0,
                         color: ColorGrade::default(),
+                        effects: ClipEffects::default(),
                         fit: LayerFit::Native,
                     },
                 ],
@@ -499,5 +537,37 @@ mod tests {
         // Corner pixel should reflect the solid red layer (or clear color if letterboxed; 1x1 fits as square).
         let center = ((90 * 320) + 160) * 4;
         assert_eq!(frame[center + 3], 255);
+    }
+
+    #[test]
+    fn keys_out_green_screen_and_crops_edges_on_wgpu() {
+        let Ok(mut compositor) = GpuCompositor::new() else {
+            return;
+        };
+        let green = vec![0u8, 220, 0, 255];
+        let frame = compositor
+            .render_frame(
+                64,
+                64,
+                [0.1, 0.1, 0.8, 1.0],
+                &[RenderLayer {
+                    width: 1,
+                    height: 1,
+                    rgba: &green,
+                    transform: Transform2D::default(),
+                    effective_opacity: 1.0,
+                    color: ColorGrade::default(),
+                    effects: ClipEffects {
+                        chroma_key: Some(montage_core::ChromaKey::green_screen()),
+                        ..ClipEffects::default()
+                    },
+                    fit: LayerFit::Fill,
+                }],
+            )
+            .unwrap();
+        let center = ((32 * 64) + 32) * 4;
+        // Green should be keyed out, revealing the blue background clear color!
+        assert!(frame[center + 2] > 180, "expected blue background, got {:?}", &frame[center..center + 4]);
+        assert!(frame[center + 1] < 60, "expected green keyed out, got {:?}", &frame[center..center + 4]);
     }
 }

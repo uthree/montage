@@ -424,6 +424,7 @@ fn apply_to_project(
                 transform: original.transform,
                 color: original.color,
                 video_fade: original.video_fade,
+                effects: original.effects,
                 animation: original.animation.clone(),
                 transition_in: None,
                 audio: original.audio,
@@ -465,6 +466,13 @@ fn apply_to_project(
                 .find_clip_mut(&clip_id)
                 .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
             clip.color = color;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipEffects { clip_id, effects } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            clip.effects = effects;
             outcome.clip_id = Some(clip_id);
         }
         EditCommand::UpdateClipVideoFade { clip_id, fade } => {
@@ -734,6 +742,7 @@ mod tests {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),

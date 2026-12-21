@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
-    AssetId, AudioParams, Character, CharacterId, Clip, ClipAnimation, ClipId, ClipSource,
-    ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, PortraitRigKind, TextAlign,
-    TextOverlay, TrackId, TrackKind, Transform2D, Transition, TransitionKind, format_timecode,
-    frames_to_secs, secs_to_frames,
+    AssetId, AudioParams, Character, CharacterId, ChromaKey, Clip, ClipAnimation, ClipEffects,
+    ClipId, ClipSource, ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, PortraitRigKind,
+    TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, Transition, TransitionKind,
+    format_timecode, frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
 use montage_session::{
@@ -453,6 +453,25 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "brightness": { "type": "number" },
                     "contrast": { "type": "number" },
                     "saturation": { "type": "number" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "set_clip_effects",
+            description: "Configure GPU shader effects on a clip: edge crop, rounded corner mask, blur, mosaic pixelation, and green/blue-screen chroma key.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "crop": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[left, top, right, bottom] in 0.0..0.49" },
+                    "corner_radius": { "type": "number", "minimum": 0.0, "maximum": 0.5 },
+                    "mosaic_size": { "type": "number", "minimum": 0.0, "maximum": 128.0 },
+                    "blur_radius": { "type": "number", "minimum": 0.0, "maximum": 32.0 },
+                    "chroma_key": { "type": "string", "enum": ["none", "green", "blue"], "description": "Quick green/blue screen preset, or pass chroma_color" },
+                    "chroma_similarity": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "chroma_smoothness": { "type": "number", "minimum": 0.001, "maximum": 1.0 }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
@@ -911,6 +930,7 @@ pub fn dispatch_tool(
                 transform: Transform2D::default(),
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 audio: AudioParams::default(),
@@ -969,6 +989,7 @@ pub fn dispatch_tool(
                 },
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 audio: AudioParams::default(),
@@ -1053,6 +1074,7 @@ pub fn dispatch_tool(
                     },
                     color: ColorGrade::default(),
                     video_fade: FadeEnvelope::default(),
+                effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
                     audio: AudioParams::default(),
@@ -1404,6 +1426,7 @@ pub fn dispatch_tool(
                 transform: Transform2D::default(),
                 color: ColorGrade::default(),
                 video_fade: FadeEnvelope::default(),
+                effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 audio: AudioParams::default(),
@@ -1523,6 +1546,59 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "clip_id": clip_id, "color": c })))
+        }
+        "set_clip_effects" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let (_, clip) = session
+                .project()
+                .find_clip(&clip_id)
+                .ok_or_else(|| ToolboxError::InvalidArg(format!("clip not found: {clip_id}")))?;
+            let mut fx = clip.effects;
+            if let Some(arr) = args.get("crop").and_then(Value::as_array)
+                && arr.len() == 4
+            {
+                for (i, item) in arr.iter().enumerate() {
+                    if let Some(v) = item.as_f64() {
+                        fx.crop[i] = (v as f32).clamp(0.0, 0.49);
+                    }
+                }
+            }
+            if let Some(v) = args.get("corner_radius").and_then(Value::as_f64) {
+                fx.corner_radius = (v as f32).clamp(0.0, 0.5);
+            }
+            if let Some(v) = args.get("mosaic_size").and_then(Value::as_f64) {
+                fx.mosaic_size = (v as f32).clamp(0.0, 128.0);
+            }
+            if let Some(v) = args.get("blur_radius").and_then(Value::as_f64) {
+                fx.blur_radius = (v as f32).clamp(0.0, 32.0);
+            }
+            if let Some(mode) = args.get("chroma_key").and_then(Value::as_str) {
+                fx.chroma_key = match mode {
+                    "none" | "off" => None,
+                    "green" | "gb" => Some(ChromaKey::green_screen()),
+                    "blue" | "bb" => Some(ChromaKey::blue_screen()),
+                    other => {
+                        return Err(ToolboxError::InvalidArg(format!(
+                            "unknown chroma_key preset: {other}"
+                        )));
+                    }
+                };
+            }
+            if let Some(ref mut ck) = fx.chroma_key {
+                if let Some(v) = args.get("chroma_similarity").and_then(Value::as_f64) {
+                    ck.similarity = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = args.get("chroma_smoothness").and_then(Value::as_f64) {
+                    ck.smoothness = (v as f32).clamp(0.001, 1.0);
+                }
+            }
+            session
+                .apply(EditCommand::UpdateClipEffects {
+                    clip_id: clip_id.clone(),
+                    effects: fx,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "effects": fx })))
         }
         "set_clip_fade" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);

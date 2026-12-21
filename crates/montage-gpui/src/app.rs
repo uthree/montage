@@ -161,6 +161,7 @@ impl MontageApp {
                     fade_in_frames: 15,
                     fade_out_frames: 15,
                 },
+                effects: montage_core::ClipEffects::default(),
                 animation: montage_core::ClipAnimation::default(),
                 transition_in: None,
                 audio: AudioParams::default(),
@@ -580,6 +581,7 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),
@@ -621,6 +623,7 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),
@@ -672,6 +675,7 @@ impl MontageApp {
             transform: Transform2D::default(),
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
+            effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             audio: AudioParams::default(),
@@ -1908,6 +1912,7 @@ impl MontageApp {
         let theme = cx.theme();
         let t_val = clip.transform;
         let c_val = clip.color;
+        let fx_val = clip.effects;
         let a_val = clip.audio;
         let f_val = clip.video_fade;
 
@@ -2091,6 +2096,131 @@ impl MontageApp {
                             cx,
                         );
                     })),
+            )
+            .child(SectionHeader::new("Effects (Crop / Blur / Chroma Key)"))
+            .child(
+                Slider::new((fx_val.corner_radius / 0.5).clamp(0.0, 1.0))
+                    .id("sl-fx-corner")
+                    .label("Corner Radius")
+                    .readout_with(|v| format!("{:.0}%", v * 50.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let r = (v * 0.5).clamp(0.0, 0.5);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut fx = c.effects;
+                                fx.corner_radius = r;
+                                EditCommand::UpdateClipEffects {
+                                    clip_id: c.id.clone(),
+                                    effects: fx,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((fx_val.blur_radius / 24.0).clamp(0.0, 1.0))
+                    .id("sl-fx-blur")
+                    .label("Blur")
+                    .readout_with(|v| format!("{:.1}px", v * 24.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let r = (v * 24.0).clamp(0.0, 24.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut fx = c.effects;
+                                fx.blur_radius = r;
+                                EditCommand::UpdateClipEffects {
+                                    clip_id: c.id.clone(),
+                                    effects: fx,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((fx_val.mosaic_size / 64.0).clamp(0.0, 1.0))
+                    .id("sl-fx-mosaic")
+                    .label("Mosaic")
+                    .readout_with(|v| format!("{:.0}px", v * 64.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let m = (v * 64.0).clamp(0.0, 64.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut fx = c.effects;
+                                fx.mosaic_size = m;
+                                EditCommand::UpdateClipEffects {
+                                    clip_id: c.id.clone(),
+                                    effects: fx,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .child(
+                        Button::new("ck-off", "Key: Off")
+                            .size(ControlSize::Small)
+                            .variant(if fx_val.chroma_key.is_none() {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| {
+                                        let mut fx = c.effects;
+                                        fx.chroma_key = None;
+                                        EditCommand::UpdateClipEffects {
+                                            clip_id: c.id.clone(),
+                                            effects: fx,
+                                        }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("ck-green", "Green (GB)")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| {
+                                        let mut fx = c.effects;
+                                        fx.chroma_key = Some(montage_core::ChromaKey::green_screen());
+                                        EditCommand::UpdateClipEffects {
+                                            clip_id: c.id.clone(),
+                                            effects: fx,
+                                        }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("ck-blue", "Blue (BB)")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| {
+                                        let mut fx = c.effects;
+                                        fx.chroma_key = Some(montage_core::ChromaKey::blue_screen());
+                                        EditCommand::UpdateClipEffects {
+                                            clip_id: c.id.clone(),
+                                            effects: fx,
+                                        }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    ),
             )
             .child(SectionHeader::new("Animation & Transition"))
             .child(

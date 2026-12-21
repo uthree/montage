@@ -1,9 +1,9 @@
 //! Undoable edit commands for [`crate::Session`].
 
 use montage_core::{
-    AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipAnimation, ClipId,
-    ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, PortraitExpression, TextOverlay, TrackId,
-    TrackKind, Transform2D, Transition,
+    AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipAnimation, ClipEffects,
+    ClipId, ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, PortraitExpression, TextOverlay,
+    TrackId, TrackKind, Transform2D, Transition,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
@@ -113,6 +113,13 @@ pub enum EditCommand {
         clip_id: ClipId,
         /// New color grade.
         color: ColorGrade,
+    },
+    /// Replace a clip's GPU shader effects (crop, rounded mask, blur, mosaic, chroma key).
+    UpdateClipEffects {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New GPU shader effects.
+        effects: ClipEffects,
     },
     /// Replace a clip's video fade-in / fade-out envelope.
     UpdateClipVideoFade {
@@ -237,6 +244,7 @@ impl EditCommand {
             Self::DeleteClip { .. } => "Delete clip",
             Self::UpdateClipTransform { .. } => "Update transform",
             Self::UpdateClipColor { .. } => "Update color",
+            Self::UpdateClipEffects { .. } => "Update clip effects",
             Self::UpdateClipVideoFade { .. } => "Update fade",
             Self::UpdateClipAudio { .. } => "Update audio",
             Self::UpdateClipText { .. } => "Update text overlay",
