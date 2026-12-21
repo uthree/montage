@@ -32,7 +32,7 @@ use montage_core::{
 };
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::install_command;
-use montage_session::{EditCommand, ExportOptions, RenderEngine, Session};
+use montage_session::{AudioPlayback, EditCommand, ExportOptions, RenderEngine, Session};
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
     tool_safety_catalog,
@@ -81,6 +81,7 @@ enum TimelineDrag {
 pub struct MontageApp {
     session: Session,
     renderer: RenderEngine,
+    audio_playback: Option<AudioPlayback>,
     language: Language,
     appearance: Appearance,
     playing: bool,
@@ -157,6 +158,7 @@ impl MontageApp {
         let app = Self {
             session,
             renderer,
+            audio_playback: AudioPlayback::new().ok(),
             language,
             appearance: Appearance::Dark,
             playing: false,
@@ -184,8 +186,13 @@ impl MontageApp {
                     if view.playing {
                         let max_frame = view.session.project().duration_frames().max(1);
                         let next = (view.session.playhead_frame() + 1) % max_frame;
+                        if next == 0
+                            && let Some(audio) = view.audio_playback.as_mut()
+                        {
+                            audio.play_from_frame(view.session.project(), &mut view.renderer, 0);
+                        }
                         view.session.seek(next);
-                        view.refresh_preview(true);
+                        view.refresh_preview(false);
                         changed = true;
                     }
                     if changed {
@@ -253,12 +260,29 @@ impl MontageApp {
     }
 
     fn refresh_preview(&mut self, force: bool) {
+        if force
+            && let Some(audio) = self.audio_playback.as_mut()
+        {
+            audio.invalidate();
+        }
         let frame = self.session.playhead_frame();
         if !force && self.preview_frame_cached == Some(frame) {
             return;
         }
         self.preview_image = render_preview_image(&mut self.renderer, self.session.project(), frame);
         self.preview_frame_cached = Some(frame);
+    }
+
+    fn set_playing(&mut self, playing: bool) {
+        self.playing = playing;
+        if let Some(audio) = self.audio_playback.as_mut() {
+            if playing {
+                let frame = self.session.playhead_frame();
+                audio.play_from_frame(self.session.project(), &mut self.renderer, frame);
+            } else {
+                audio.pause();
+            }
+        }
     }
 
     fn tr(&self, key: Key) -> SharedString {
@@ -275,7 +299,8 @@ impl MontageApp {
     }
 
     fn action_new_project(&mut self, cx: &mut Context<Self>) {
-        self.playing = false;
+        self.set_playing(false);
+        self.renderer.clear_caches();
         self.session = Session::new("Untitled");
         self.refresh_preview(true);
         self.status_message = "Created new project".into();
@@ -289,7 +314,8 @@ impl MontageApp {
         {
             match Session::open(&path) {
                 Ok(sess) => {
-                    self.playing = false;
+                    self.set_playing(false);
+                    self.renderer.clear_caches();
                     self.session = sess;
                     self.refresh_preview(true);
                     self.status_message = format!("Opened {}", path.display());
@@ -709,7 +735,7 @@ impl MontageApp {
                 let local_x = (event.position.x - self.ruler_origin_x.get()).max(px(0.));
                 let unit = self.timeline_axis.x_to_unit(local_x).max(0.0);
                 let frame = (unit * fps).round() as u64;
-                self.playing = false;
+                self.set_playing(false);
                 self.session.seek(frame);
                 self.refresh_preview(false);
             }
@@ -1208,7 +1234,8 @@ impl MontageApp {
                             IconName::Play
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.playing = !this.playing;
+                            let next = !this.playing;
+                            this.set_playing(next);
                             cx.notify();
                         })),
                     )

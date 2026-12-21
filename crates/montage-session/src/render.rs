@@ -1,11 +1,11 @@
 //! Offscreen wgpu frame rendering, contact sheet generation, and ffmpeg video export.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::{ImageBuffer, Rgba, RgbaImage};
-use montage_audio::{mix_project_audio, write_wav};
+use montage_audio::{AudioPreviewPlayer, mix_project_audio, write_wav};
 use montage_core::{
     AssetId, ClipSource, MediaAsset, MediaKind, Project, TextOverlay, TrackKind, Transform2D,
     frames_to_secs,
@@ -46,12 +46,17 @@ pub struct ExportReport {
     pub encoder: VideoEncoder,
 }
 
+const MAX_VIDEO_FRAME_CACHE: usize = 96;
+
 /// Shared headless renderer used by preview, AI visual tools (`preview_frame`, `contact_sheet`), and export.
 pub struct RenderEngine {
     compositor: Option<GpuCompositor>,
     text_rasterizer: TextRasterizer,
     ffmpeg_paths: Option<FfmpegPaths>,
     still_cache: HashMap<AssetId, DecodedFrame>,
+    video_cache: HashMap<(AssetId, u64, u32, u32), DecodedFrame>,
+    video_cache_order: VecDeque<(AssetId, u64, u32, u32)>,
+    audio_pcm_cache: HashMap<(AssetId, u32), Vec<f32>>,
 }
 
 impl Default for RenderEngine {
@@ -69,7 +74,42 @@ impl RenderEngine {
             text_rasterizer: TextRasterizer::new(),
             ffmpeg_paths,
             still_cache: HashMap::new(),
+            video_cache: HashMap::new(),
+            video_cache_order: VecDeque::new(),
+            audio_pcm_cache: HashMap::new(),
         }
+    }
+
+    /// Clears decoded frame and audio PCM caches (e.g., when switching projects).
+    pub fn clear_caches(&mut self) {
+        self.still_cache.clear();
+        self.video_cache.clear();
+        self.video_cache_order.clear();
+        self.audio_pcm_cache.clear();
+    }
+
+    /// Mixes all audible clips in `project` at `sample_rate`, caching per-asset decoded PCM.
+    pub fn mix_preview_audio(&mut self, project: &Project, sample_rate: u32) -> Vec<f32> {
+        let decoder = FfmpegDecoder::new(self.ffmpeg_paths.clone());
+        let mut pcm_map = HashMap::new();
+        for asset in &project.assets {
+            if !asset.has_audio {
+                continue;
+            }
+            let key = (asset.id.clone(), sample_rate);
+            if !self.audio_pcm_cache.contains_key(&key)
+                && let Ok(pcm) = decoder.decode_audio_pcm(&asset.path, sample_rate)
+            {
+                self.audio_pcm_cache.insert(key.clone(), pcm);
+            }
+            if let Some(pcm) = self.audio_pcm_cache.get(&key) {
+                pcm_map.insert(asset.id.clone(), pcm.clone());
+            }
+        }
+        if pcm_map.is_empty() {
+            return Vec::new();
+        }
+        mix_project_audio(project, &pcm_map, sample_rate)
     }
 
     /// Returns the discovered `ffmpeg` / `ffprobe` paths, if available.
@@ -212,14 +252,26 @@ impl RenderEngine {
                             }
                             MediaKind::Video => {
                                 let source_frame = source_in_frame + (frame - clip.start_frame);
-                                let ts = frames_to_secs(source_frame, fps);
-                                if let Ok(decoded) =
-                                    decoder.decode_video_frame(&asset.path, ts, width, height)
-                                {
+                                let cache_key = (asset_id.clone(), source_frame, width, height);
+                                if !self.video_cache.contains_key(&cache_key) {
+                                    let ts = frames_to_secs(source_frame, fps);
+                                    if let Ok(decoded) =
+                                        decoder.decode_video_frame(&asset.path, ts, width, height)
+                                    {
+                                        if self.video_cache_order.len() >= MAX_VIDEO_FRAME_CACHE
+                                            && let Some(oldest) = self.video_cache_order.pop_front()
+                                        {
+                                            self.video_cache.remove(&oldest);
+                                        }
+                                        self.video_cache_order.push_back(cache_key.clone());
+                                        self.video_cache.insert(cache_key.clone(), decoded);
+                                    }
+                                }
+                                if let Some(decoded) = self.video_cache.get(&cache_key) {
                                     prepared.push(PreparedLayer {
                                         width: decoded.width,
                                         height: decoded.height,
-                                        rgba: decoded.rgba,
+                                        rgba: decoded.rgba.clone(),
                                         transform: scaled_transform,
                                         effective_opacity,
                                         color: clip.color,
@@ -402,6 +454,53 @@ impl RenderEngine {
             height,
             encoder: encoder_kind,
         })
+    }
+}
+
+/// Session-level audio preview controller wrapping `montage-audio::AudioPreviewPlayer`.
+pub struct AudioPlayback {
+    player: AudioPreviewPlayer,
+    sample_rate: u32,
+    dirty: bool,
+}
+
+impl AudioPlayback {
+    /// Opens the system default audio output device for timeline preview playback.
+    pub fn new() -> Result<Self, SessionError> {
+        let (player, sample_rate) =
+            AudioPreviewPlayer::new().map_err(|e| SessionError::Audio(e.to_string()))?;
+        Ok(Self {
+            player,
+            sample_rate,
+            dirty: true,
+        })
+    }
+
+    /// Marks the mixed preview audio buffer as stale so it will be rebuilt before the next play.
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Starts synchronized audio playback from timeline `frame`.
+    pub fn play_from_frame(
+        &mut self,
+        project: &Project,
+        renderer: &mut RenderEngine,
+        frame: u64,
+    ) {
+        if self.dirty {
+            let pcm = renderer.mix_preview_audio(project, self.sample_rate);
+            self.player.set_buffer(pcm);
+            self.dirty = false;
+        }
+        let secs = frames_to_secs(frame, project.canvas.fps);
+        let sample_frame = (secs * f64::from(self.sample_rate)).round() as usize;
+        self.player.play_from(sample_frame);
+    }
+
+    /// Pauses audio playback.
+    pub fn pause(&self) {
+        self.player.pause();
     }
 }
 
