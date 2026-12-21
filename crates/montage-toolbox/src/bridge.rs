@@ -44,6 +44,7 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "set_clip_transition",
     "set_clip_audio",
     "set_clip_text",
+    "set_portrait_expression",
     "seek_playhead",
     "undo",
     "redo",

@@ -83,6 +83,20 @@ enum TimelineDrag {
         anchor_x: Pixels,
         current_duration: u64,
     },
+    MoveCanvasClip {
+        clip_id: ClipId,
+        original_transform: Transform2D,
+        anchor_x: Pixels,
+        anchor_y: Pixels,
+        current_transform: Transform2D,
+    },
+    ScaleCanvasClip {
+        clip_id: ClipId,
+        original_transform: Transform2D,
+        anchor_x: Pixels,
+        anchor_y: Pixels,
+        current_transform: Transform2D,
+    },
 }
 
 struct ExportJob {
@@ -105,6 +119,7 @@ pub struct MontageApp {
     preview_frame_cached: Option<u64>,
     timeline_axis: TimeAxis,
     ruler_origin_x: Rc<Cell<Pixels>>,
+    preview_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     drag: Option<TimelineDrag>,
     right_tab: RightTab,
     text_input: Entity<TextInput>,
@@ -238,6 +253,7 @@ impl MontageApp {
             preview_frame_cached: Some(initial_frame),
             timeline_axis: TimeAxis::new(80.0),
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
+            preview_bounds: Rc::new(Cell::new(gpui::Bounds::default())),
             drag: None,
             right_tab: RightTab::Inspector,
             text_input,
@@ -1076,6 +1092,56 @@ impl MontageApp {
                     current_duration: new_dur,
                 });
             }
+            TimelineDrag::MoveCanvasClip {
+                clip_id,
+                original_transform,
+                anchor_x,
+                anchor_y,
+                ..
+            } => {
+                let bounds = self.preview_bounds.get();
+                let canvas = &self.session.project().canvas;
+                let cw = canvas.width.max(1) as f32;
+                let ch = canvas.height.max(1) as f32;
+                let bw = f32::from(bounds.size.width).max(1.0);
+                let bh = f32::from(bounds.size.height).max(1.0);
+                let display_scale = (bw / cw).min(bh / ch).max(0.01);
+
+                let dx_canvas = f32::from(event.position.x - anchor_x) / display_scale;
+                let dy_canvas = f32::from(event.position.y - anchor_y) / display_scale;
+                let mut next = original_transform;
+                next.x = (original_transform.x + dx_canvas).round();
+                next.y = (original_transform.y + dy_canvas).round();
+                self.drag = Some(TimelineDrag::MoveCanvasClip {
+                    clip_id,
+                    original_transform,
+                    anchor_x,
+                    anchor_y,
+                    current_transform: next,
+                });
+            }
+            TimelineDrag::ScaleCanvasClip {
+                clip_id,
+                original_transform,
+                anchor_x,
+                anchor_y,
+                ..
+            } => {
+                let dx = f32::from(event.position.x - anchor_x);
+                let dy = f32::from(event.position.y - anchor_y);
+                let delta = (dx + dy) * 0.004;
+                let factor = (1.0 + delta).clamp(0.1, 4.0);
+                let mut next = original_transform;
+                next.scale_x = (original_transform.scale_x * factor).clamp(0.05, 5.0);
+                next.scale_y = (original_transform.scale_y * factor).clamp(0.05, 5.0);
+                self.drag = Some(TimelineDrag::ScaleCanvasClip {
+                    clip_id,
+                    original_transform,
+                    anchor_x,
+                    anchor_y,
+                    current_transform: next,
+                });
+            }
         }
         cx.notify();
     }
@@ -1163,6 +1229,36 @@ impl MontageApp {
                 {
                     self.refresh_preview(true);
                     self.status_message = format!("Trimmed clip ({current_duration} f)");
+                }
+            }
+            TimelineDrag::MoveCanvasClip {
+                clip_id,
+                original_transform,
+                current_transform,
+                ..
+            }
+            | TimelineDrag::ScaleCanvasClip {
+                clip_id,
+                original_transform,
+                current_transform,
+                ..
+            } => {
+                if current_transform != original_transform
+                    && self
+                        .session
+                        .apply(EditCommand::UpdateClipTransform {
+                            clip_id,
+                            transform: current_transform,
+                        })
+                        .is_ok()
+                {
+                    self.refresh_preview(true);
+                    self.status_message = format!(
+                        "Transform: X={:.0}, Y={:.0}, Scale={:.0}%",
+                        current_transform.x,
+                        current_transform.y,
+                        current_transform.scale_x * 100.0
+                    );
                 }
             }
         }
@@ -1466,8 +1562,152 @@ impl MontageApp {
     }
 
     fn render_preview_panel(&self, tc: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
+        let bounds_tracker = Rc::clone(&self.preview_bounds);
+        let bounds = self.preview_bounds.get();
+        let canvas_cfg = &self.session.project().canvas;
+        let cw = canvas_cfg.width.max(1) as f32;
+        let ch = canvas_cfg.height.max(1) as f32;
+        let bw = f32::from(bounds.size.width).max(1.0);
+        let bh = f32::from(bounds.size.height).max(1.0);
+        let display_scale = (bw / cw).min(bh / ch);
+        let disp_w = cw * display_scale;
+        let disp_h = ch * display_scale;
+        let disp_left = (bw - disp_w) * 0.5;
+        let disp_top = (bh - disp_h) * 0.5;
+
+        // Build on-canvas drag & resize gizmo for the currently selected visual clip.
+        let playhead = self.session.playhead_frame();
+        let gizmo = self
+            .session
+            .selected_clip_id()
+            .and_then(|cid| self.session.project().find_clip(cid))
+            .filter(|(track, clip)| track.kind == TrackKind::Video && clip.contains_frame(playhead))
+            .map(|(_, clip)| {
+                let cid_move = clip.id.clone();
+                let cid_scale = clip.id.clone();
+                let active_t = match &self.drag {
+                    Some(TimelineDrag::MoveCanvasClip {
+                        clip_id,
+                        current_transform,
+                        ..
+                    })
+                    | Some(TimelineDrag::ScaleCanvasClip {
+                        clip_id,
+                        current_transform,
+                        ..
+                    }) if clip_id == &clip.id => *current_transform,
+                    _ => clip.transform,
+                };
+                let orig_t = clip.transform;
+                let cx_px = disp_left + disp_w * 0.5 + active_t.x * display_scale;
+                let cy_px = disp_top + disp_h * 0.5 + active_t.y * display_scale;
+                let box_w = (disp_w * 0.36 * active_t.scale_x).clamp(48.0, disp_w.max(64.0));
+                let box_h = (disp_h * 0.28 * active_t.scale_y).clamp(32.0, disp_h.max(48.0));
+                let left_px = cx_px - box_w * 0.5;
+                let top_px = cy_px - box_h * 0.5;
+
+                let corner_handle = |id: &'static str, cid: ClipId, orig: Transform2D| {
+                    div()
+                        .id(id)
+                        .w(px(10.))
+                        .h(px(10.))
+                        .rounded(px(2.))
+                        .bg(theme.colors.accent)
+                        .border_1()
+                        .border_color(theme.colors.on_accent)
+                        .cursor_nwse_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(TimelineDrag::ScaleCanvasClip {
+                                    clip_id: cid.clone(),
+                                    original_transform: orig,
+                                    anchor_x: event.position.x,
+                                    anchor_y: event.position.y,
+                                    current_transform: orig,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                };
+
+                div()
+                    .id("preview-gizmo-box")
+                    .absolute()
+                    .left(px(left_px))
+                    .top(px(top_px))
+                    .w(px(box_w))
+                    .h(px(box_h))
+                    .border_1()
+                    .border_color(theme.colors.accent)
+                    .bg(theme.colors.accent.opacity(0.08))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.drag = Some(TimelineDrag::MoveCanvasClip {
+                                clip_id: cid_move.clone(),
+                                original_transform: orig_t,
+                                anchor_x: event.position.x,
+                                anchor_y: event.position.y,
+                                current_transform: orig_t,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-18.))
+                            .left(px(0.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(3.))
+                            .bg(theme.colors.accent)
+                            .text_xs()
+                            .text_color(theme.colors.on_accent)
+                            .child(format!(
+                                "X:{:.0} Y:{:.0} {:.0}%",
+                                active_t.x,
+                                active_t.y,
+                                active_t.scale_x * 100.0
+                            )),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-5.))
+                            .left(px(-5.))
+                            .child(corner_handle("gizmo-tl", cid_scale.clone(), orig_t)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-5.))
+                            .right(px(-5.))
+                            .child(corner_handle("gizmo-tr", cid_scale.clone(), orig_t)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(-5.))
+                            .left(px(-5.))
+                            .child(corner_handle("gizmo-bl", cid_scale.clone(), orig_t)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(-5.))
+                            .right(px(-5.))
+                            .child(corner_handle("gizmo-br", cid_scale, orig_t)),
+                    )
+            });
+
         let viewport = div()
+            .relative()
             .flex_1()
             .w_full()
             .min_h(px(0.))
@@ -1483,7 +1723,18 @@ impl MontageApp {
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 )
-            });
+            })
+            .child(
+                canvas(
+                    move |b, _, _| {
+                        bounds_tracker.set(b);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when_some(gizmo, |el, g| el.child(g));
 
         let transport = div()
             .flex_shrink_0()
@@ -2079,6 +2330,73 @@ impl MontageApp {
                             );
                         });
                     }),
+                );
+        }
+
+        if let ClipSource::Portrait(ref portrait) = clip.source {
+            let blink_on = portrait.blink_enabled;
+            let blink_iv = portrait.blink_interval_secs;
+            let expr_label = if portrait.expression.name.is_empty() {
+                "normal".to_string()
+            } else {
+                portrait.expression.name.clone()
+            };
+            col = col
+                .child(SectionHeader::new("Portrait Expression"))
+                .child(
+                    Label::new(format!(
+                        "Preset: {} | Lip-sync spans: {}",
+                        expr_label,
+                        portrait.lip_sync.len()
+                    ))
+                    .size(TextSize::XSmall)
+                    .color(TextColor::Muted),
+                )
+                .child(
+                    Button::new(
+                        "btn-toggle-blink",
+                        if blink_on {
+                            "Auto Blink: On"
+                        } else {
+                            "Auto Blink: Off"
+                        },
+                    )
+                    .size(ControlSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.adjust_selected_clip(
+                            |c| {
+                                let ClipSource::Portrait(ref p) = c.source else {
+                                    unreachable!()
+                                };
+                                EditCommand::UpdatePortraitExpression {
+                                    clip_id: c.id.clone(),
+                                    expression: None,
+                                    blink_enabled: Some(!p.blink_enabled),
+                                    blink_interval_secs: None,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
+                .child(
+                    Slider::new(((blink_iv - 1.0) / 7.0).clamp(0.0, 1.0))
+                        .id("sl-blink-interval")
+                        .label("Blink Interval")
+                        .readout_with(|v| format!("{:.1}s", 1.0 + v * 7.0).into())
+                        .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                            let iv = 1.0 + v * 7.0;
+                            this.adjust_selected_clip(
+                                |c| EditCommand::UpdatePortraitExpression {
+                                    clip_id: c.id.clone(),
+                                    expression: None,
+                                    blink_enabled: None,
+                                    blink_interval_secs: Some(iv),
+                                },
+                                cx,
+                            );
+                        })),
                 );
         }
 

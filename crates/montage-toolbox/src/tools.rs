@@ -539,6 +539,23 @@ pub fn all_tools() -> Vec<ToolDef> {
             safety: ToolSafety::ReversibleEdit,
         },
         ToolDef {
+            name: "set_portrait_expression",
+            description: "Update the facial expression, YMM4 part overrides, PSD layers, or automatic blinking of an existing standing-character portrait clip.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "expression": { "type": "string", "description": "Expression name or character preset" },
+                    "parts": { "type": "object", "additionalProperties": { "type": "string" }, "description": "YMM4 part or PSD group overrides (e.g., {\"眉\": \"01\", \"目\": \"02\"})" },
+                    "enable_layers": { "type": "array", "items": { "type": "string" }, "description": "Additional non-exclusive PSD layers to enable" },
+                    "blink_enabled": { "type": "boolean" },
+                    "blink_interval_secs": { "type": "number", "minimum": 0.5, "maximum": 30.0 }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
             name: "seek_playhead",
             description: "Move the timeline playhead to a specific frame index.",
             input_schema: json!({
@@ -1689,6 +1706,58 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "clip_id": clip_id, "text": overlay })))
+        }
+        "set_portrait_expression" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let (_, clip) = session
+                .project()
+                .find_clip(&clip_id)
+                .ok_or_else(|| ToolboxError::InvalidArg(format!("clip not found: {clip_id}")))?;
+            let ClipSource::Portrait(existing) = clip.source.clone() else {
+                return Err(ToolboxError::InvalidArg("clip is not a portrait clip".into()));
+            };
+            let mut expr = existing.expression.clone();
+            if let Some(name) = args.get("expression").and_then(Value::as_str) {
+                if let Some(ch) = session
+                    .project()
+                    .characters
+                    .iter()
+                    .find(|c| c.id == existing.character_id)
+                    && let Some(preset) = ch.expressions.get(name)
+                {
+                    expr = preset.clone();
+                } else {
+                    expr.name = name.to_string();
+                }
+            }
+            if let Some(parts) = parse_string_map(args.get("parts")) {
+                for (k, v) in parts {
+                    expr.parts.insert(k, v);
+                }
+            }
+            if args.get("enable_layers").is_some() {
+                expr.enable_layers = parse_string_vec(args.get("enable_layers"));
+            }
+            let blink_enabled = args.get("blink_enabled").and_then(Value::as_bool);
+            let blink_interval_secs = args
+                .get("blink_interval_secs")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
+
+            session
+                .apply(EditCommand::UpdatePortraitExpression {
+                    clip_id: clip_id.clone(),
+                    expression: Some(expr.clone()),
+                    blink_enabled,
+                    blink_interval_secs,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "clip_id": clip_id,
+                "expression": expr,
+                "blink_enabled": blink_enabled.unwrap_or(existing.blink_enabled),
+                "blink_interval_secs": blink_interval_secs.unwrap_or(existing.blink_interval_secs),
+            })))
         }
         "seek_playhead" => {
             let frame = req_u64(&args, "frame")?;

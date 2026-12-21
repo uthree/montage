@@ -498,6 +498,36 @@ fn apply_to_project(
             clip.transition_in = transition_in;
             outcome.clip_id = Some(clip_id);
         }
+        EditCommand::UpdatePortraitExpression {
+            clip_id,
+            expression,
+            blink_enabled,
+            blink_interval_secs,
+        } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            match &mut clip.source {
+                ClipSource::Portrait(p) => {
+                    if let Some(expr) = expression {
+                        p.expression = expr;
+                    }
+                    if let Some(b) = blink_enabled {
+                        p.blink_enabled = b;
+                    }
+                    if let Some(iv) = blink_interval_secs {
+                        p.blink_interval_secs = iv.clamp(0.5, 30.0);
+                    }
+                }
+                _ => {
+                    return Err(CoreError::InvalidOperation(
+                        "clip is not a portrait clip".into(),
+                    )
+                    .into());
+                }
+            }
+            outcome.clip_id = Some(clip_id);
+        }
         EditCommand::UpdateClipText { clip_id, text } => {
             let clip = project
                 .find_clip_mut(&clip_id)

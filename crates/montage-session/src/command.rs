@@ -2,8 +2,8 @@
 
 use montage_core::{
     AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipAnimation, ClipId,
-    ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind,
-    Transform2D, Transition,
+    ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, PortraitExpression, TextOverlay, TrackId,
+    TrackKind, Transform2D, Transition,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
@@ -149,6 +149,17 @@ pub enum EditCommand {
         /// New entry transition (`None` clears transition).
         transition_in: Option<Transition>,
     },
+    /// Update a standing-character portrait clip's expression, parts, or blink settings.
+    UpdatePortraitExpression {
+        /// Target clip (must have `ClipSource::Portrait`).
+        clip_id: ClipId,
+        /// Optional replacement expression.
+        expression: Option<PortraitExpression>,
+        /// Optional blink enabled toggle.
+        blink_enabled: Option<bool>,
+        /// Optional average seconds between blinks.
+        blink_interval_secs: Option<f32>,
+    },
     /// Cut a timeline range `[start_frame, end_frame)` across tracks, optionally rippling later clips left.
     CutRange {
         /// Inclusive start frame of the cut.
@@ -231,6 +242,7 @@ impl EditCommand {
             Self::UpdateClipText { .. } => "Update text overlay",
             Self::UpdateClipAnimation { .. } => "Update clip animation",
             Self::UpdateClipTransition { .. } => "Update clip transition",
+            Self::UpdatePortraitExpression { .. } => "Update portrait expression",
             Self::CutRange { .. } => "Cut timeline range",
             Self::AddBatchClips { .. } => "Add clips",
             Self::UpsertCharacter { .. } => "Update character",
