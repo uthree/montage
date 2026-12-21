@@ -3,9 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use atelier_bridge::{McpSetupTarget, find_mcp_binary, setup_external_mcp};
 use montage_core::format_timecode;
 use montage_media::{VideoEncoder, detect_encoders, discover_ffmpeg, install_command};
 use montage_session::{ExportOptions, RenderEngine, Session};
+use montage_toolbox::montage_mcp_spec;
 
 fn main() -> ExitCode {
     env_logger::init();
@@ -36,6 +38,7 @@ Usage:
   montage-cli contact-sheet <project.montage> <out.png> [--cols <c>] [--rows <r>]
   montage-cli export <project.montage> <out.mp4> [--encoder <name>]
   montage-cli ffmpeg
+  montage-cli mcp setup [--check] [--all]
 ",
         env!("CARGO_PKG_VERSION")
     );
@@ -49,6 +52,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "contact-sheet" => cmd_contact_sheet(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "ffmpeg" => cmd_ffmpeg(),
+        "mcp" => cmd_mcp(&args[1..]),
         other => Err(format!("unknown subcommand: {other}")),
     }
 }
@@ -203,6 +207,36 @@ fn cmd_ffmpeg() -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn cmd_mcp(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) != Some("setup") {
+        return Err("usage: montage-cli mcp setup [--check] [--all]".into());
+    }
+    let check_only = args.iter().any(|a| a == "--check");
+    let include_uninstalled = args.iter().any(|a| a == "--all");
+
+    let binary = find_mcp_binary("montage-mcp");
+    let spec = montage_mcp_spec(binary);
+
+    let outcomes = setup_external_mcp(
+        McpSetupTarget::ALL,
+        &spec,
+        include_uninstalled,
+        check_only,
+    );
+    for item in outcomes {
+        println!(
+            "[{}] {:?}: {}",
+            item.target.display_name(),
+            item.outcome,
+            item.config_path
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
