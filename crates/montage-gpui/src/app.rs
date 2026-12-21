@@ -1897,6 +1897,62 @@ impl MontageApp {
                         })),
                 )
                 .child(
+                    Slider::new((text_overlay.outline_width / 16.0).clamp(0.0, 1.0))
+                        .id("sl-outline-width")
+                        .label("Outline")
+                        .readout_with(|v| format!("{:.1}px", v * 16.0).into())
+                        .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                            let w = (v * 16.0).clamp(0.0, 16.0);
+                            this.adjust_selected_clip(
+                                |c| {
+                                    let ClipSource::Text(mut t) = c.source.clone() else {
+                                        unreachable!()
+                                    };
+                                    t.outline_width = w;
+                                    if w > 0.1 && t.outline_color.is_none() {
+                                        t.outline_color = Some([0.0, 0.0, 0.0, 0.92]);
+                                    }
+                                    EditCommand::UpdateClipText {
+                                        clip_id: c.id.clone(),
+                                        text: t,
+                                    }
+                                },
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new(
+                        "btn-toggle-shadow",
+                        if text_overlay.shadow_color.is_some() {
+                            "Shadow: On"
+                        } else {
+                            "Shadow: Off"
+                        },
+                    )
+                    .size(ControlSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.adjust_selected_clip(
+                            |c| {
+                                let ClipSource::Text(mut t) = c.source.clone() else {
+                                    unreachable!()
+                                };
+                                t.shadow_color = if t.shadow_color.is_some() {
+                                    None
+                                } else {
+                                    Some([0.0, 0.0, 0.0, 0.6])
+                                };
+                                EditCommand::UpdateClipText {
+                                    clip_id: c.id.clone(),
+                                    text: t,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+                )
+                .child(
                     SegmentedControl::new(
                         "text-align-seg",
                         [

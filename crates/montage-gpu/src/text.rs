@@ -1,4 +1,5 @@
-//! Pure-Rust text overlay rasterizer powered by `cosmic-text` (full Unicode & CJK shaping).
+//! Pure-Rust text overlay rasterizer powered by `cosmic-text` (full Unicode & CJK shaping,
+//! anti-aliased outline stroke / 袋文字, and soft drop shadow).
 
 use std::collections::HashMap;
 
@@ -42,12 +43,16 @@ impl TextRasterizer {
     /// Rasterizes `overlay` for a target canvas of `canvas_width` pixels (cached by parameters).
     pub fn rasterize(&mut self, overlay: &TextOverlay, canvas_width: u32) -> &RasterizedText {
         let key = format!(
-            "{}|{:?}|{:.2}|{:?}|{:?}|{:?}|{:.2}|{:?}|{}",
+            "{}|{:?}|{:.2}|{:?}|{:?}|{:?}|{:.2}|{:?}|{:?}|{:?}|{:.2}|{:?}|{}",
             overlay.text,
             overlay.font_family,
             overlay.font_size,
             overlay.color,
             overlay.background_color,
+            overlay.outline_color,
+            overlay.outline_width,
+            overlay.shadow_color,
+            overlay.shadow_offset,
             overlay.align,
             overlay.line_height,
             overlay.box_width,
@@ -110,8 +115,28 @@ impl TextRasterizer {
             line_count += 1;
         }
         let content_h = (line_count.max(1) as f32) * line_height;
-        let pad_x = (font_size * 0.45).round().max(12.0) as u32;
-        let pad_y = (font_size * 0.30).round().max(8.0) as u32;
+
+        let outline_radius = if overlay.outline_color.is_some() {
+            overlay.outline_width.clamp(0.0, 24.0)
+        } else {
+            0.0
+        };
+        let shadow_margin_x = if overlay.shadow_color.is_some() {
+            overlay.shadow_offset[0].abs().ceil() as u32 + 2
+        } else {
+            0
+        };
+        let shadow_margin_y = if overlay.shadow_color.is_some() {
+            overlay.shadow_offset[1].abs().ceil() as u32 + 2
+        } else {
+            0
+        };
+        let stroke_margin = outline_radius.ceil() as u32 + 2;
+
+        let pad_x = ((font_size * 0.45).round().max(12.0) as u32)
+            .max(stroke_margin + shadow_margin_x);
+        let pad_y = ((font_size * 0.30).round().max(8.0) as u32)
+            .max(stroke_margin + shadow_margin_y);
 
         // When centered or right-aligned, cosmic-text lays out against `max_width`.
         let layout_w = if matches!(overlay.align, TextAlign::Left) {
@@ -121,28 +146,10 @@ impl TextRasterizer {
         };
         let width = (layout_w + pad_x * 2).max(2);
         let height = (content_h.ceil() as u32 + pad_y * 2).max(2);
+        let pixel_count = (width as usize) * (height as usize);
 
-        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
-
-        // Fill optional background plate.
-        if let Some(bg) = overlay.background_color {
-            let r = (bg[0].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let g = (bg[1].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let b = (bg[2].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let a = (bg[3].clamp(0.0, 1.0) * 255.0).round() as u8;
-            let (pixels, _) = rgba.as_chunks_mut::<4>();
-            for px in pixels {
-                *px = [r, g, b, a];
-            }
-        }
-
-        let text_color = Color::rgba(
-            (overlay.color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (overlay.color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (overlay.color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (overlay.color[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-        );
-
+        // 1. Rasterize glyph coverage mask into an alpha-only plane.
+        let mut glyph_mask = vec![0.0f32; pixel_count];
         let w_i32 = width as i32;
         let h_i32 = height as i32;
         let ox = pad_x as i32;
@@ -151,40 +158,241 @@ impl TextRasterizer {
         buffer.draw(
             &mut self.font_system,
             &mut self.swash_cache,
-            text_color,
+            Color::rgba(255, 255, 255, 255),
             |x, y, _w, _h, color| {
                 let px = x + ox;
                 let py = y + oy;
                 if px < 0 || py < 0 || px >= w_i32 || py >= h_i32 {
                     return;
                 }
-                let src_a = f32::from(color.a()) / 255.0;
-                if src_a <= 0.0 {
+                let a = f32::from(color.a()) / 255.0;
+                if a <= 0.0 {
                     return;
                 }
-                let idx = ((py as usize) * (width as usize) + (px as usize)) * 4;
-                let dst_a = f32::from(rgba[idx + 3]) / 255.0;
-                let out_a = src_a + dst_a * (1.0 - src_a);
-                if out_a <= 0.0 {
-                    return;
-                }
-                let blend = |src_c: u8, dst_c: u8| -> u8 {
-                    let s = f32::from(src_c) / 255.0;
-                    let d = f32::from(dst_c) / 255.0;
-                    let out = (s * src_a + d * dst_a * (1.0 - src_a)) / out_a;
-                    (out.clamp(0.0, 1.0) * 255.0).round() as u8
-                };
-                rgba[idx] = blend(color.r(), rgba[idx]);
-                rgba[idx + 1] = blend(color.g(), rgba[idx + 1]);
-                rgba[idx + 2] = blend(color.b(), rgba[idx + 2]);
-                rgba[idx + 3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let idx = (py as usize) * (width as usize) + (px as usize);
+                // Porter-Duff over for overlapping glyph coverage.
+                glyph_mask[idx] = a + glyph_mask[idx] * (1.0 - a);
             },
         );
+
+        // 2. Compute dilated circular outline mask if enabled.
+        let outline_mask = if outline_radius > 0.05 {
+            Some(dilate_circle_mask(&glyph_mask, width, height, outline_radius))
+        } else {
+            None
+        };
+
+        // 3. Allocate RGBA output and fill optional background plate.
+        let mut rgba = vec![0u8; pixel_count * 4];
+        if let Some(bg) = overlay.background_color {
+            let r = to_u8(bg[0]);
+            let g = to_u8(bg[1]);
+            let b = to_u8(bg[2]);
+            let a = to_u8(bg[3]);
+            let (pixels, _) = rgba.as_chunks_mut::<4>();
+            for px in pixels {
+                *px = [r, g, b, a];
+            }
+        }
+
+        // 4. Composite soft drop shadow (uses dilated silhouette when outline is active).
+        if let Some(sh_col) = overlay.shadow_color {
+            let base_mask = outline_mask.as_deref().unwrap_or(&glyph_mask);
+            let dx = overlay.shadow_offset[0].round() as i32;
+            let dy = overlay.shadow_offset[1].round() as i32;
+            composite_soft_shadow(&mut rgba, base_mask, width, height, dx, dy, sh_col);
+        }
+
+        // 5. Composite anti-aliased outline (袋文字).
+        if let (Some(out_col), Some(ref mask)) = (overlay.outline_color, outline_mask) {
+            composite_mask(&mut rgba, mask, out_col);
+        }
+
+        // 6. Composite foreground glyph fill on top.
+        composite_mask(&mut rgba, &glyph_mask, overlay.color);
 
         RasterizedText {
             width,
             height,
             rgba,
         }
+    }
+}
+
+fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Circular anti-aliased morphological dilation of a grayscale mask (`0.0..=1.0`).
+fn dilate_circle_mask(mask: &[f32], width: u32, height: u32, radius: f32) -> Vec<f32> {
+    let w = width as usize;
+    let h = height as usize;
+    let r_ceil = radius.ceil() as i32;
+    let mut offsets: Vec<(i32, i32, f32)> = Vec::new();
+    for dy in -r_ceil..=r_ceil {
+        for dx in -r_ceil..=r_ceil {
+            let dist = ((dx * dx + dy * dy) as f32).sqrt();
+            if dist <= radius + 0.5 {
+                let weight = (radius + 0.5 - dist).clamp(0.0, 1.0);
+                offsets.push((dx, dy, weight));
+            }
+        }
+    }
+
+    let mut out = vec![0.0f32; w * h];
+    let w_i = width as i32;
+    let h_i = height as i32;
+
+    for y in 0..h {
+        for x in 0..w {
+            let src = mask[y * w + x];
+            if src <= 0.001 {
+                continue;
+            }
+            let xi = x as i32;
+            let yi = y as i32;
+            for &(dx, dy, weight) in &offsets {
+                let nx = xi + dx;
+                let ny = yi + dy;
+                if nx < 0 || ny < 0 || nx >= w_i || ny >= h_i {
+                    continue;
+                }
+                let nidx = (ny as usize) * w + (nx as usize);
+                let v = src * weight;
+                if v > out[nidx] {
+                    out[nidx] = v;
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Composites a 3x3 box-blurred offset drop shadow from `mask`.
+fn composite_soft_shadow(
+    rgba: &mut [u8],
+    mask: &[f32],
+    width: u32,
+    height: u32,
+    dx: i32,
+    dy: i32,
+    color: [f32; 4],
+) {
+    let w = width as i32;
+    let h = height as i32;
+    let base_a = color[3].clamp(0.0, 1.0);
+    if base_a <= 0.0 {
+        return;
+    }
+
+    for y in 0..h {
+        let sy = y - dy;
+        for x in 0..w {
+            let sx = x - dx;
+            let mut acc = 0.0f32;
+            let mut count = 0.0f32;
+            for ky in -1..=1 {
+                let py = sy + ky;
+                if py < 0 || py >= h {
+                    continue;
+                }
+                let row = (py as usize) * (width as usize);
+                for kx in -1..=1 {
+                    let px = sx + kx;
+                    if px < 0 || px >= w {
+                        continue;
+                    }
+                    acc += mask[row + (px as usize)];
+                    count += 1.0;
+                }
+            }
+            if count <= 0.0 {
+                continue;
+            }
+            let src_a = (acc / count) * base_a;
+            if src_a <= 0.001 {
+                continue;
+            }
+            let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+            blend_over_pixel(&mut rgba[idx..idx + 4], color, src_a);
+        }
+    }
+}
+
+fn composite_mask(rgba: &mut [u8], mask: &[f32], color: [f32; 4]) {
+    let base_a = color[3].clamp(0.0, 1.0);
+    if base_a <= 0.0 {
+        return;
+    }
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for (px, &m) in pixels.iter_mut().zip(mask.iter()) {
+        let src_a = (m * base_a).clamp(0.0, 1.0);
+        if src_a <= 0.001 {
+            continue;
+        }
+        blend_over_pixel(px, color, src_a);
+    }
+}
+
+fn blend_over_pixel(dst: &mut [u8], src_color: [f32; 4], src_a: f32) {
+    let dst_a = f32::from(dst[3]) / 255.0;
+    let out_a = src_a + dst_a * (1.0 - src_a);
+    if out_a <= 0.0001 {
+        return;
+    }
+    for c in 0..3 {
+        let s = src_color[c].clamp(0.0, 1.0);
+        let d = f32::from(dst[c]) / 255.0;
+        let out = (s * src_a + d * dst_a * (1.0 - src_a)) / out_a;
+        dst[c] = to_u8(out);
+    }
+    dst[3] = to_u8(out_a);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_outline_and_drop_shadow_around_glyphs() {
+        let mut rasterizer = TextRasterizer::new();
+        let plain = TextOverlay {
+            text: "字幕テスト".to_string(),
+            font_size: 48.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            background_color: None,
+            outline_color: None,
+            outline_width: 0.0,
+            shadow_color: None,
+            shadow_offset: [0.0, 0.0],
+            align: TextAlign::Left,
+            line_height: 1.3,
+            box_width: None,
+            font_family: None,
+        };
+        let styled = TextOverlay {
+            outline_color: Some([0.1, 0.6, 0.2, 1.0]),
+            outline_width: 5.0,
+            shadow_color: Some([0.0, 0.0, 0.0, 0.7]),
+            shadow_offset: [3.0, 4.0],
+            ..plain.clone()
+        };
+
+        let plain_img = rasterizer.rasterize(&plain, 1280).clone();
+        let styled_img = rasterizer.rasterize(&styled, 1280).clone();
+
+        let count_opaque = |img: &RasterizedText| -> usize {
+            img.rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] > 20)
+                .count()
+        };
+        assert!(
+            count_opaque(&styled_img) > count_opaque(&plain_img),
+            "styled text with outline + shadow must cover more pixels than plain text"
+        );
     }
 }

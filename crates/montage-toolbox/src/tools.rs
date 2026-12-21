@@ -824,15 +824,25 @@ pub fn dispatch_tool(
                     format!("Text: {preview}")
                 });
 
+            let mut overlay = TextOverlay {
+                text,
+                font_size,
+                align,
+                ..TextOverlay::default()
+            };
+            if args.get("outline_color").is_some() {
+                overlay.outline_color = Some(parse_rgba(&args, "outline_color")?);
+            }
+            if let Some(w) = args.get("outline_width").and_then(Value::as_f64) {
+                overlay.outline_width = (w as f32).clamp(0.0, 24.0);
+            }
+            if args.get("shadow_color").is_some() {
+                overlay.shadow_color = Some(parse_rgba(&args, "shadow_color")?);
+            }
             let clip = Clip {
                 id: ClipId::new(),
                 name,
-                source: ClipSource::Text(TextOverlay {
-                    text,
-                    font_size,
-                    align,
-                    ..TextOverlay::default()
-                }),
+                source: ClipSource::Text(overlay),
                 start_frame,
                 duration_frames,
                 transform: Transform2D {
@@ -1075,7 +1085,29 @@ pub fn dispatch_tool(
                 subtitle_bg_color: existing
                     .as_ref()
                     .map(|c| c.subtitle_bg_color)
-                    .unwrap_or(Some([0.0, 0.0, 0.0, 0.65])),
+                    .unwrap_or(None),
+                subtitle_outline_color: if args.get("subtitle_outline_color").is_some() {
+                    Some(parse_rgba(&args, "subtitle_outline_color")?)
+                } else {
+                    existing
+                        .as_ref()
+                        .map(|c| c.subtitle_outline_color)
+                        .unwrap_or(Some([0.0, 0.0, 0.0, 0.92]))
+                },
+                subtitle_outline_width: args
+                    .get("subtitle_outline_width")
+                    .and_then(Value::as_f64)
+                    .map(|v| (v as f32).clamp(0.0, 24.0))
+                    .unwrap_or_else(|| {
+                        existing
+                            .as_ref()
+                            .map(|c| c.subtitle_outline_width)
+                            .unwrap_or(5.0)
+                    }),
+                subtitle_shadow_color: existing
+                    .as_ref()
+                    .map(|c| c.subtitle_shadow_color)
+                    .unwrap_or(Some([0.0, 0.0, 0.0, 0.6])),
                 font_size: args
                     .get("font_size")
                     .and_then(Value::as_f64)
@@ -1437,6 +1469,21 @@ pub fn dispatch_tool(
             }
             if args.get("color").is_some() {
                 overlay.color = parse_rgba(&args, "color")?;
+            }
+            if args.get("outline_color").is_some() {
+                overlay.outline_color = Some(parse_rgba(&args, "outline_color")?);
+            }
+            if let Some(v) = args.get("outline_width").and_then(Value::as_f64) {
+                overlay.outline_width = (v as f32).clamp(0.0, 24.0);
+            }
+            if args.get("shadow_color").is_some() {
+                overlay.shadow_color = Some(parse_rgba(&args, "shadow_color")?);
+            }
+            if let Some(arr) = args.get("shadow_offset").and_then(Value::as_array)
+                && arr.len() == 2
+                && let (Some(dx), Some(dy)) = (arr[0].as_f64(), arr[1].as_f64())
+            {
+                overlay.shadow_offset = [dx as f32, dy as f32];
             }
             session
                 .apply(EditCommand::UpdateClipText {

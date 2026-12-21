@@ -165,6 +165,18 @@ pub struct TextOverlay {
     pub color: [f32; 4],
     /// Optional backdrop plate color RGBA behind the text box.
     pub background_color: Option<[f32; 4]>,
+    /// Optional outline (stroke / 袋文字) color RGBA in `0.0..=1.0`.
+    #[serde(default)]
+    pub outline_color: Option<[f32; 4]>,
+    /// Outline radius in pixels (`0.0` disables outline).
+    #[serde(default)]
+    pub outline_width: f32,
+    /// Optional drop shadow color RGBA in `0.0..=1.0`.
+    #[serde(default)]
+    pub shadow_color: Option<[f32; 4]>,
+    /// Drop shadow offset `[dx, dy]` in pixels.
+    #[serde(default)]
+    pub shadow_offset: [f32; 2],
     /// Horizontal alignment.
     pub align: TextAlign,
     /// Line height multiplier (e.g., `1.3`).
@@ -180,7 +192,11 @@ impl Default for TextOverlay {
             font_family: None,
             font_size: 64.0,
             color: [1.0, 1.0, 1.0, 1.0],
-            background_color: Some([0.0, 0.0, 0.0, 0.55]),
+            background_color: Some([0.0, 0.0, 0.0, 0.45]),
+            outline_color: Some([0.0, 0.0, 0.0, 0.92]),
+            outline_width: 4.0,
+            shadow_color: Some([0.0, 0.0, 0.0, 0.55]),
+            shadow_offset: [3.0, 4.0],
             align: TextAlign::Center,
             line_height: 1.3,
             box_width: None,
@@ -537,6 +553,15 @@ pub struct Character {
     pub subtitle_color: [f32; 4],
     /// Optional subtitle backdrop plate color RGBA.
     pub subtitle_bg_color: Option<[f32; 4]>,
+    /// Optional subtitle outline (stroke / 袋文字) color RGBA.
+    #[serde(default = "default_subtitle_outline_color")]
+    pub subtitle_outline_color: Option<[f32; 4]>,
+    /// Subtitle outline thickness in pixels.
+    #[serde(default = "default_subtitle_outline_width")]
+    pub subtitle_outline_width: f32,
+    /// Optional subtitle drop shadow color RGBA.
+    #[serde(default = "default_subtitle_shadow_color")]
+    pub subtitle_shadow_color: Option<[f32; 4]>,
     /// Subtitle font size in canvas pixels.
     pub font_size: f32,
     /// Optional standing character portrait image path (PNG/WebP with alpha).
@@ -566,9 +591,12 @@ impl Character {
             pitch_scale: 0.0,
             intonation_scale: 1.0,
             volume_scale: 1.0,
-            subtitle_color: [0.76, 1.0, 0.72, 1.0],
-            subtitle_bg_color: Some([0.05, 0.14, 0.06, 0.72]),
-            font_size: 52.0,
+            subtitle_color: [1.0, 1.0, 1.0, 1.0],
+            subtitle_bg_color: None,
+            subtitle_outline_color: Some([0.14, 0.54, 0.22, 1.0]),
+            subtitle_outline_width: 6.0,
+            subtitle_shadow_color: Some([0.0, 0.0, 0.0, 0.65]),
+            font_size: 56.0,
             portrait_path: None,
             portrait_rig: None,
             expressions: BTreeMap::new(),
@@ -588,9 +616,12 @@ impl Character {
             pitch_scale: 0.0,
             intonation_scale: 1.0,
             volume_scale: 1.0,
-            subtitle_color: [1.0, 0.80, 0.90, 1.0],
-            subtitle_bg_color: Some([0.16, 0.05, 0.10, 0.72]),
-            font_size: 52.0,
+            subtitle_color: [1.0, 1.0, 1.0, 1.0],
+            subtitle_bg_color: None,
+            subtitle_outline_color: Some([0.74, 0.20, 0.46, 1.0]),
+            subtitle_outline_width: 6.0,
+            subtitle_shadow_color: Some([0.0, 0.0, 0.0, 0.65]),
+            font_size: 56.0,
             portrait_path: None,
             portrait_rig: None,
             expressions: BTreeMap::new(),
@@ -599,6 +630,18 @@ impl Character {
             portrait_scale: 0.7,
         }
     }
+}
+
+fn default_subtitle_outline_color() -> Option<[f32; 4]> {
+    Some([0.0, 0.0, 0.0, 0.92])
+}
+
+fn default_subtitle_outline_width() -> f32 {
+    5.0
+}
+
+fn default_subtitle_shadow_color() -> Option<[f32; 4]> {
+    Some([0.0, 0.0, 0.0, 0.6])
 }
 
 /// Root document model serialized to `.montage` files.
