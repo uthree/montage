@@ -1,6 +1,8 @@
 //! Root desktop view for Montage, built on Atelier's Glass design language.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,8 +10,8 @@ use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ControlSize, Direction,
-    EmptyState, IconName, Label, ListItem, LiveIndicator, Readout, SectionHeader, StatusBar,
-    TextColor, TextSize, Theme, TitleBar, Tone, WindowFrame,
+    EmptyState, IconName, Label, ListItem, LiveIndicator, Readout, SectionHeader, Segment,
+    SegmentedControl, StatusBar, TextColor, TextSize, Theme, TitleBar, Tone, WindowFrame,
 };
 use atelier_bridge::{
     BridgeErrorCode, CliPaths, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
@@ -18,9 +20,9 @@ use atelier_bridge::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, px,
+    App, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ObjectFit, ParentElement, Pixels, Render, RenderImage, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
@@ -55,6 +57,7 @@ pub struct MontageApp {
     preview_image: Option<Arc<RenderImage>>,
     preview_frame_cached: Option<u64>,
     timeline_axis: TimeAxis,
+    ruler_origin_x: Rc<Cell<Pixels>>,
     right_tab: RightTab,
     terminal_view: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
@@ -96,6 +99,8 @@ impl MontageApp {
                 clip: starter,
             });
             session.select_clip(Some(starter_id));
+            // Start at frame 20 (past the 15-frame fade-in) so the title is immediately visible.
+            session.seek(20);
         }
 
         let endpoint_path = default_bridge_endpoint_path();
@@ -110,7 +115,8 @@ impl MontageApp {
         )
         .ok();
 
-        let preview_image = render_preview_image(&mut renderer, session.project(), 0);
+        let initial_frame = session.playhead_frame();
+        let preview_image = render_preview_image(&mut renderer, session.project(), initial_frame);
         let status_message = if renderer.ffmpeg_paths().is_some() {
             "Ready (ffmpeg detected)".to_string()
         } else {
@@ -124,8 +130,9 @@ impl MontageApp {
             appearance: Appearance::Dark,
             playing: false,
             preview_image,
-            preview_frame_cached: Some(0),
+            preview_frame_cached: Some(initial_frame),
             timeline_axis: TimeAxis::new(80.0),
+            ruler_origin_x: Rc::new(Cell::new(px(0.))),
             right_tab: RightTab::Inspector,
             terminal_view: None,
             terminal_error: None,
@@ -650,12 +657,11 @@ impl Render for MontageApp {
         };
 
         let title_bar = TitleBar::new()
-            .title(title_text)
-            .trailing(
+            .leading(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(4.))
                     .child(
                         Button::new("btn-new", self.tr(Key::MenuNewProject))
                             .variant(ButtonVariant::Ghost)
@@ -699,13 +705,14 @@ impl Render for MontageApp {
                                     cx.notify();
                                 }
                             })),
-                    )
-                    .child(
-                        Button::new("btn-export", self.tr(Key::MenuExportVideo))
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_export_video(cx))),
-                    )
+                    ),
+            )
+            .title(title_text)
+            .trailing(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .child(
                         LiveIndicator::new("mcp-live-indicator", live_label)
                             .active(live_active)
@@ -720,6 +727,12 @@ impl Render for MontageApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_appearance(cx))),
+                    )
+                    .child(
+                        Button::new("btn-export", self.tr(Key::MenuExportVideo))
+                            .variant(ButtonVariant::Primary)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_export_video(cx))),
                     ),
             );
 
@@ -802,7 +815,9 @@ impl MontageApp {
 
         let mut card = Card::new()
             .w(px(260.))
+            .flex_shrink_0()
             .h_full()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -850,7 +865,7 @@ impl MontageApp {
         let viewport = div()
             .flex_1()
             .w_full()
-            .min_h(px(180.))
+            .min_h(px(0.))
             .rounded(theme.shape.radius_md)
             .bg(theme.colors.background)
             .flex()
@@ -866,6 +881,9 @@ impl MontageApp {
             });
 
         let transport = div()
+            .flex_shrink_0()
+            .w_full()
+            .pt(px(4.))
             .flex()
             .items_center()
             .justify_between()
@@ -903,7 +921,7 @@ impl MontageApp {
                             "btn-play",
                             if self.playing { "Pause" } else { "Play" },
                         )
-                        .variant(ButtonVariant::Primary)
+                        .variant(ButtonVariant::Secondary)
                         .size(ControlSize::Small)
                         .icon(if self.playing {
                             IconName::Pause
@@ -932,7 +950,9 @@ impl MontageApp {
 
         Card::new()
             .flex_1()
+            .min_w(px(0.))
             .h_full()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -942,50 +962,51 @@ impl MontageApp {
     }
 
     fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                Button::new("tab-inspector", self.tr(Key::PanelsInspector))
-                    .variant(if self.right_tab == RightTab::Inspector {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .size(ControlSize::Small)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.right_tab = RightTab::Inspector;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("tab-agent", self.tr(Key::PanelsAgent))
-                    .variant(if self.right_tab == RightTab::Agent {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .size(ControlSize::Small)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.right_tab = RightTab::Agent;
-                        cx.notify();
-                    })),
-            );
+        let selected_idx = match self.right_tab {
+            RightTab::Inspector => 0,
+            RightTab::Agent => 1,
+        };
+        let tab_entity = cx.entity().clone();
+        let tabs = SegmentedControl::new(
+            "right-panel-tabs",
+            [
+                Segment::label(self.tr(Key::PanelsInspector)),
+                Segment::label(self.tr(Key::PanelsAgent)),
+            ],
+            selected_idx,
+        )
+        .size(ControlSize::Small)
+        .on_select(move |&idx, _, cx| {
+            tab_entity.update(cx, |this, cx| {
+                this.right_tab = if idx == 0 {
+                    RightTab::Inspector
+                } else {
+                    RightTab::Agent
+                };
+                cx.notify();
+            });
+        });
 
         let body = match self.right_tab {
-            RightTab::Inspector => self.render_inspector_body(cx).into_any_element(),
+            RightTab::Inspector => div()
+                .id("inspector-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(self.render_inspector_body(cx))
+                .into_any_element(),
             RightTab::Agent => self.render_agent_body(cx).into_any_element(),
         };
 
         Card::new()
             .w(px(360.))
+            .flex_shrink_0()
             .h_full()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(8.))
             .child(tabs)
-            .child(div().flex_1().min_h(px(0.)).overflow_hidden().child(body))
+            .child(div().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).overflow_hidden().child(body))
     }
 
     fn render_inspector_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1291,7 +1312,8 @@ impl MontageApp {
     }
 
     fn render_agent_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut desktop_btns = div().flex().flex_wrap().gap(px(4.));
+        let theme = cx.theme();
+        let mut desktop_btns = div().w_full().min_w(px(0.)).flex().flex_wrap().gap(px(6.));
         for (i, app) in ExternalAgentApp::desktop_apps().enumerate() {
             desktop_btns = desktop_btns.child(
                 Button::new(("ext-gui", i), app.display_name())
@@ -1303,7 +1325,7 @@ impl MontageApp {
             );
         }
 
-        let mut cli_btns = div().flex().flex_wrap().gap(px(4.));
+        let mut cli_btns = div().w_full().min_w(px(0.)).flex().flex_wrap().gap(px(6.));
         for (i, app) in ExternalAgentApp::cli_apps().enumerate() {
             cli_btns = cli_btns.child(
                 Button::new(("ext-cli", i), app.display_name())
@@ -1322,23 +1344,41 @@ impl MontageApp {
         );
 
         let term_area = if let Some(ref view) = self.terminal_view {
-            div().flex_1().min_h(px(160.)).child(view.clone())
-        } else {
-            let msg = self
-                .terminal_error
-                .clone()
-                .unwrap_or_else(|| "Launch a CLI agent or shell to edit live via `montage-live` MCP.".into());
             div()
                 .flex_1()
-                .min_h(px(120.))
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(140.))
+                .rounded(theme.shape.radius_sm)
+                .overflow_hidden()
+                .child(view.clone())
+        } else {
+            let msg = self.terminal_error.clone().unwrap_or_else(|| {
+                "Launch a CLI agent or shell to edit live via `montage-live` MCP.".into()
+            });
+            div()
+                .flex_1()
+                .w_full()
+                .min_w(px(0.))
+                .min_h(px(100.))
+                .p(px(12.))
+                .rounded(theme.shape.radius_sm)
+                .bg(theme.colors.background)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Label::new(msg).size(TextSize::XSmall).color(TextColor::Muted))
+                .child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(theme.colors.text_muted)
+                        .child(msg),
+                )
         };
 
         div()
             .size_full()
+            .min_w(px(0.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1416,7 +1456,7 @@ impl MontageApp {
                     )
                     .child(
                         Button::new("tl-delete", self.tr(Key::TimelineDelete))
-                            .variant(ButtonVariant::Danger)
+                            .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .disabled(self.session.selected_clip_id().is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.action_delete_selected(cx))),
@@ -1449,23 +1489,42 @@ impl MontageApp {
                     ),
             );
 
-        let seek_entity = cx.entity().clone();
-        let ruler = TimelineRuler::new(
-            "timeline-ruler",
-            axis,
-            &Timecode::new(fps),
-            px((duration_secs as f32 * axis.pixels_per_unit).max(900.0)),
-        )
-        .playhead(playhead_secs)
-        .on_seek(move |unit, _, cx| {
-            seek_entity.update(cx, |this, cx| {
-                let frame = (unit.max(0.0) * fps).round() as u64;
-                this.playing = false;
-                this.session.seek(frame);
-                this.refresh_preview(false);
-                cx.notify();
-            });
-        });
+        // Measure the ruler container's screen origin so mouse clicks convert cleanly to local X.
+        let origin_tracker = Rc::clone(&self.ruler_origin_x);
+        let origin_for_seek = Rc::clone(&self.ruler_origin_x);
+        let ruler_width = px((duration_secs as f32 * axis.pixels_per_unit).max(2000.0));
+        let ruler = div()
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let local_x = (event.position.x - origin_for_seek.get()).max(px(0.));
+                    let unit = this.timeline_axis.x_to_unit(local_x).max(0.0);
+                    let frame = (unit * fps).round() as u64;
+                    this.playing = false;
+                    this.session.seek(frame);
+                    this.refresh_preview(false);
+                    cx.notify();
+                }),
+            )
+            .child(
+                TimelineRuler::new("timeline-ruler", axis, &Timecode::new(fps), ruler_width)
+                    .playhead(playhead_secs),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        origin_tracker.set(bounds.origin.x);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
 
         let mut tracks_col = div().flex().flex_col().gap(px(4.));
         let playhead_x = axis.unit_to_x(playhead_secs);
@@ -1563,9 +1622,11 @@ impl MontageApp {
                             cx.notify();
                         }))
                         .child(
-                            Label::new(clip.name.clone())
-                                .size(TextSize::XSmall)
-                                .color(TextColor::Default),
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.on_accent)
+                                .overflow_hidden()
+                                .child(clip.name.clone()),
                         ),
                 );
             }
@@ -1587,13 +1648,15 @@ impl MontageApp {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().w(px(200.)).child(header))
+                    .child(div().w(px(200.)).flex_shrink_0().child(header))
                     .child(lane),
             );
         }
 
         Card::new()
             .h(px(260.))
+            .flex_shrink_0()
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -1603,8 +1666,8 @@ impl MontageApp {
                     .flex()
                     .flex_row()
                     .gap(px(6.))
-                    .child(div().w(px(200.)))
-                    .child(div().flex_1().child(ruler)),
+                    .child(div().w(px(200.)).flex_shrink_0())
+                    .child(ruler),
             )
             .child(div().flex_1().overflow_hidden().child(tracks_col))
     }
