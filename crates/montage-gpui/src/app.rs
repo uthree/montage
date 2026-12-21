@@ -11,7 +11,8 @@ use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ControlSize, Direction,
     EmptyState, IconName, Label, ListItem, LiveIndicator, Readout, SectionHeader, Segment,
-    SegmentedControl, StatusBar, TextColor, TextSize, Theme, TitleBar, Tone, WindowFrame,
+    SegmentedControl, Slider, StatusBar, TextColor, TextInput, TextInputEvent, TextSize, Theme,
+    TitleBar, Tone, WindowFrame,
 };
 use atelier_bridge::{
     BridgeErrorCode, CliPaths, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
@@ -20,15 +21,15 @@ use atelier_bridge::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
     RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
-    AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, TextOverlay, TrackId,
-    TrackKind, Transform2D, format_timecode, secs_to_frames,
+    AudioParams, Clip, ClipId, ClipSource, ColorGrade, FadeEnvelope, TextAlign, TextOverlay,
+    TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
 };
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::install_command;
@@ -91,6 +92,9 @@ pub struct MontageApp {
     ruler_origin_x: Rc<Cell<Pixels>>,
     drag: Option<TimelineDrag>,
     right_tab: RightTab,
+    text_input: Entity<TextInput>,
+    text_input_clip_id: Option<ClipId>,
+    _text_sub: gpui::Subscription,
     terminal_view: Option<Entity<TerminalView>>,
     terminal_error: Option<String>,
     bridge: Option<LoopbackServer<LiveRequest, LiveResponse>>,
@@ -155,6 +159,42 @@ impl MontageApp {
             format!("Ready (ffmpeg not found — install via `{}`)", install_command())
         };
 
+        let text_input = cx.new(TextInput::new);
+        if let Some(cid) = session.selected_clip_id().cloned()
+            && let Some((_, clip)) = session.project().find_clip(&cid)
+            && let ClipSource::Text(ref overlay) = clip.source
+        {
+            let initial_text = overlay.text.clone();
+            text_input.update(cx, |input, cx| input.set_text(initial_text, cx));
+        }
+        let text_input_clip_id = session.selected_clip_id().cloned();
+        let _text_sub = cx.subscribe(
+            &text_input,
+            |this, input, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed | TextInputEvent::Submit => {
+                    let new_text = input.read(cx).text().to_string();
+                    this.adjust_selected_clip(
+                        |c| {
+                            if let ClipSource::Text(mut t) = c.source.clone() {
+                                t.text = new_text;
+                                EditCommand::UpdateClipText {
+                                    clip_id: c.id.clone(),
+                                    text: t,
+                                }
+                            } else {
+                                EditCommand::UpdateClipTransform {
+                                    clip_id: c.id.clone(),
+                                    transform: c.transform,
+                                }
+                            }
+                        },
+                        cx,
+                    );
+                }
+                _ => {}
+            },
+        );
+
         let app = Self {
             session,
             renderer,
@@ -168,6 +208,9 @@ impl MontageApp {
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
             drag: None,
             right_tab: RightTab::Inspector,
+            text_input,
+            text_input_clip_id,
+            _text_sub,
             terminal_view: None,
             terminal_error: None,
             bridge,
@@ -928,6 +971,7 @@ impl MontageApp {
 
 impl Render for MontageApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_text_input(cx);
         let theme = cx.theme().clone();
         let project = self.session.project();
         let fps = project.canvas.fps;
@@ -1315,6 +1359,21 @@ impl MontageApp {
             .child(div().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).overflow_hidden().child(body))
     }
 
+    fn sync_text_input(&mut self, cx: &mut Context<Self>) {
+        let current = self.session.selected_clip_id().cloned();
+        if current == self.text_input_clip_id {
+            return;
+        }
+        self.text_input_clip_id = current.clone();
+        if let Some(cid) = current
+            && let Some((_, clip)) = self.session.project().find_clip(&cid)
+            && let ClipSource::Text(ref overlay) = clip.source
+        {
+            let text = overlay.text.clone();
+            self.text_input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+    }
+
     fn render_inspector_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(clip_id) = self.session.selected_clip_id() else {
             return div().child(
@@ -1331,12 +1390,15 @@ impl MontageApp {
             );
         };
 
+        let theme = cx.theme();
         let t_val = clip.transform;
         let c_val = clip.color;
         let a_val = clip.audio;
         let f_val = clip.video_fade;
 
         let mut col = div()
+            .w_full()
+            .min_w(px(0.))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1352,269 +1414,270 @@ impl MontageApp {
                 .color(TextColor::Muted),
             )
             .child(SectionHeader::new(self.tr(Key::InspectorTransform)))
-            .child(self.stepper_row(
-                "opacity",
-                format!("Opacity: {:.0}%", t_val.opacity * 100.0),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut t = c.transform;
-                            t.opacity = (t.opacity - 0.1).clamp(0.0, 1.0);
-                            EditCommand::UpdateClipTransform {
-                                clip_id: c.id.clone(),
-                                transform: t,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut t = c.transform;
-                            t.opacity = (t.opacity + 0.1).clamp(0.0, 1.0);
-                            EditCommand::UpdateClipTransform {
-                                clip_id: c.id.clone(),
-                                transform: t,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ))
-            .child(self.stepper_row(
-                "scale",
-                format!("Scale: {:.2}x", t_val.scale_x),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut t = c.transform;
-                            t.scale_x = (t.scale_x - 0.1).max(0.1);
-                            t.scale_y = (t.scale_y - 0.1).max(0.1);
-                            EditCommand::UpdateClipTransform {
-                                clip_id: c.id.clone(),
-                                transform: t,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut t = c.transform;
-                            t.scale_x = (t.scale_x + 0.1).min(4.0);
-                            t.scale_y = (t.scale_y + 0.1).min(4.0);
-                            EditCommand::UpdateClipTransform {
-                                clip_id: c.id.clone(),
-                                transform: t,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ))
+            .child(
+                Slider::new(t_val.opacity.clamp(0.0, 1.0))
+                    .id("sl-opacity")
+                    .label(self.tr(Key::InspectorOpacity))
+                    .readout_with(|v| format!("{:.0}%", v * 100.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut t = c.transform;
+                                t.opacity = v.clamp(0.0, 1.0);
+                                EditCommand::UpdateClipTransform {
+                                    clip_id: c.id.clone(),
+                                    transform: t,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new(((t_val.scale_x - 0.1) / 3.9).clamp(0.0, 1.0))
+                    .id("sl-scale")
+                    .label(self.tr(Key::InspectorScale))
+                    .readout_with(|v| format!("{:.2}x", 0.1 + v * 3.9).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let s = 0.1 + v * 3.9;
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut t = c.transform;
+                                t.scale_x = s;
+                                t.scale_y = s;
+                                EditCommand::UpdateClipTransform {
+                                    clip_id: c.id.clone(),
+                                    transform: t,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new(((t_val.rotation_deg + 180.0) / 360.0).clamp(0.0, 1.0))
+                    .id("sl-rotation")
+                    .label(self.tr(Key::InspectorRotation))
+                    .bipolar()
+                    .readout_with(|v| format!("{:+.0}°", v * 360.0 - 180.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let deg = v * 360.0 - 180.0;
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut t = c.transform;
+                                t.rotation_deg = deg;
+                                EditCommand::UpdateClipTransform {
+                                    clip_id: c.id.clone(),
+                                    transform: t,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
             .child(SectionHeader::new(self.tr(Key::InspectorColor)))
-            .child(self.stepper_row(
-                "brightness",
-                format!("Brightness: {:+.2}", c_val.brightness),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut g = c.color;
-                            g.brightness = (g.brightness - 0.05).clamp(-1.0, 1.0);
-                            EditCommand::UpdateClipColor {
-                                clip_id: c.id.clone(),
-                                color: g,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut g = c.color;
-                            g.brightness = (g.brightness + 0.05).clamp(-1.0, 1.0);
-                            EditCommand::UpdateClipColor {
-                                clip_id: c.id.clone(),
-                                color: g,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ))
-            .child(self.stepper_row(
-                "saturation",
-                format!("Saturation: {:.2}", c_val.saturation),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut g = c.color;
-                            g.saturation = (g.saturation - 0.1).clamp(0.0, 3.0);
-                            EditCommand::UpdateClipColor {
-                                clip_id: c.id.clone(),
-                                color: g,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut g = c.color;
-                            g.saturation = (g.saturation + 0.1).clamp(0.0, 3.0);
-                            EditCommand::UpdateClipColor {
-                                clip_id: c.id.clone(),
-                                color: g,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ))
-            .child(self.stepper_row(
-                "fade-in",
-                format!("Fade In: {} f", f_val.fade_in_frames),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut f = c.video_fade;
-                            f.fade_in_frames = f.fade_in_frames.saturating_sub(5);
-                            EditCommand::UpdateClipVideoFade {
-                                clip_id: c.id.clone(),
-                                fade: f,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut f = c.video_fade;
-                            f.fade_in_frames = f.fade_in_frames.saturating_add(5);
-                            EditCommand::UpdateClipVideoFade {
-                                clip_id: c.id.clone(),
-                                fade: f,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ))
+            .child(
+                Slider::new(((c_val.brightness + 1.0) * 0.5).clamp(0.0, 1.0))
+                    .id("sl-brightness")
+                    .label(self.tr(Key::InspectorBrightness))
+                    .bipolar()
+                    .readout_with(|v| format!("{:+.2}", v * 2.0 - 1.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let b = (v * 2.0 - 1.0).clamp(-1.0, 1.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut g = c.color;
+                                g.brightness = b;
+                                EditCommand::UpdateClipColor {
+                                    clip_id: c.id.clone(),
+                                    color: g,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((c_val.contrast / 3.0).clamp(0.0, 1.0))
+                    .id("sl-contrast")
+                    .label(self.tr(Key::InspectorContrast))
+                    .readout_with(|v| format!("{:.2}", v * 3.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let ct = (v * 3.0).clamp(0.0, 3.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut g = c.color;
+                                g.contrast = ct;
+                                EditCommand::UpdateClipColor {
+                                    clip_id: c.id.clone(),
+                                    color: g,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((c_val.saturation / 3.0).clamp(0.0, 1.0))
+                    .id("sl-saturation")
+                    .label(self.tr(Key::InspectorSaturation))
+                    .readout_with(|v| format!("{:.2}", v * 3.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let sat = (v * 3.0).clamp(0.0, 3.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut g = c.color;
+                                g.saturation = sat;
+                                EditCommand::UpdateClipColor {
+                                    clip_id: c.id.clone(),
+                                    color: g,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((f_val.fade_in_frames as f32 / 60.0).clamp(0.0, 1.0))
+                    .id("sl-fade-in")
+                    .label(self.tr(Key::InspectorFadeIn))
+                    .readout_with(|v| format!("{} f", (v * 60.0).round() as u64).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let frames = (v * 60.0).round() as u64;
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut f = c.video_fade;
+                                f.fade_in_frames = frames;
+                                EditCommand::UpdateClipVideoFade {
+                                    clip_id: c.id.clone(),
+                                    fade: f,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Slider::new((f_val.fade_out_frames as f32 / 60.0).clamp(0.0, 1.0))
+                    .id("sl-fade-out")
+                    .label(self.tr(Key::InspectorFadeOut))
+                    .readout_with(|v| format!("{} f", (v * 60.0).round() as u64).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let frames = (v * 60.0).round() as u64;
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut f = c.video_fade;
+                                f.fade_out_frames = frames;
+                                EditCommand::UpdateClipVideoFade {
+                                    clip_id: c.id.clone(),
+                                    fade: f,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            )
             .child(SectionHeader::new(self.tr(Key::InspectorAudio)))
-            .child(self.stepper_row(
-                "volume",
-                format!("Volume: {:.0}%", a_val.volume * 100.0),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut a = c.audio;
-                            a.volume = (a.volume - 0.1).clamp(0.0, 2.0);
-                            EditCommand::UpdateClipAudio {
-                                clip_id: c.id.clone(),
-                                audio: a,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-                cx.listener(|this, _, _, cx| {
-                    this.adjust_selected_clip(
-                        |c| {
-                            let mut a = c.audio;
-                            a.volume = (a.volume + 0.1).clamp(0.0, 2.0);
-                            EditCommand::UpdateClipAudio {
-                                clip_id: c.id.clone(),
-                                audio: a,
-                            }
-                        },
-                        cx,
-                    );
-                }),
-            ));
+            .child(
+                Slider::new((a_val.volume / 2.0).clamp(0.0, 1.0))
+                    .id("sl-volume")
+                    .label(self.tr(Key::InspectorVolume))
+                    .readout_with(|v| format!("{:.0}%", v * 200.0).into())
+                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                        let vol = (v * 2.0).clamp(0.0, 2.0);
+                        this.adjust_selected_clip(
+                            |c| {
+                                let mut a = c.audio;
+                                a.volume = vol;
+                                EditCommand::UpdateClipAudio {
+                                    clip_id: c.id.clone(),
+                                    audio: a,
+                                }
+                            },
+                            cx,
+                        );
+                    })),
+            );
 
         if let ClipSource::Text(ref text_overlay) = clip.source {
+            let align_idx = match text_overlay.align {
+                TextAlign::Left => 0,
+                TextAlign::Center => 1,
+                TextAlign::Right => 2,
+            };
+            let align_entity = cx.entity().clone();
             col = col
                 .child(SectionHeader::new(self.tr(Key::InspectorText)))
                 .child(
-                    Label::new(format!("\"{}\"", text_overlay.text))
-                        .size(TextSize::Small)
-                        .color(TextColor::Default),
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(theme.shape.radius_sm)
+                        .bg(theme.colors.background)
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .child(self.text_input.clone()),
                 )
-                .child(self.stepper_row(
-                    "font-size",
-                    format!("Font Size: {:.0}px", text_overlay.font_size),
-                    cx.listener(|this, _, _, cx| {
-                        this.adjust_selected_clip(
-                            |c| {
-                                let ClipSource::Text(mut t) = c.source.clone() else {
-                                    unreachable!()
-                                };
-                                t.font_size = (t.font_size - 8.0).max(12.0);
-                                EditCommand::UpdateClipText {
-                                    clip_id: c.id.clone(),
-                                    text: t,
-                                }
-                            },
-                            cx,
-                        );
+                .child(
+                    Slider::new(((text_overlay.font_size - 16.0) / 184.0).clamp(0.0, 1.0))
+                        .id("sl-font-size")
+                        .label(self.tr(Key::InspectorFontSize))
+                        .readout_with(|v| format!("{:.0}px", 16.0 + v * 184.0).into())
+                        .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                            let sz = 16.0 + v * 184.0;
+                            this.adjust_selected_clip(
+                                |c| {
+                                    let ClipSource::Text(mut t) = c.source.clone() else {
+                                        unreachable!()
+                                    };
+                                    t.font_size = sz;
+                                    EditCommand::UpdateClipText {
+                                        clip_id: c.id.clone(),
+                                        text: t,
+                                    }
+                                },
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    SegmentedControl::new(
+                        "text-align-seg",
+                        [
+                            Segment::label("Left"),
+                            Segment::label("Center"),
+                            Segment::label("Right"),
+                        ],
+                        align_idx,
+                    )
+                    .size(ControlSize::Small)
+                    .on_select(move |&idx, _, cx| {
+                        let align = match idx {
+                            0 => TextAlign::Left,
+                            2 => TextAlign::Right,
+                            _ => TextAlign::Center,
+                        };
+                        align_entity.update(cx, |this, cx| {
+                            this.adjust_selected_clip(
+                                |c| {
+                                    let ClipSource::Text(mut t) = c.source.clone() else {
+                                        unreachable!()
+                                    };
+                                    t.align = align;
+                                    EditCommand::UpdateClipText {
+                                        clip_id: c.id.clone(),
+                                        text: t,
+                                    }
+                                },
+                                cx,
+                            );
+                        });
                     }),
-                    cx.listener(|this, _, _, cx| {
-                        this.adjust_selected_clip(
-                            |c| {
-                                let ClipSource::Text(mut t) = c.source.clone() else {
-                                    unreachable!()
-                                };
-                                t.font_size = (t.font_size + 8.0).min(240.0);
-                                EditCommand::UpdateClipText {
-                                    clip_id: c.id.clone(),
-                                    text: t,
-                                }
-                            },
-                            cx,
-                        );
-                    }),
-                ));
+                );
         }
 
         col
-    }
-
-    fn stepper_row(
-        &self,
-        id: &'static str,
-        label: String,
-        on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(4.))
-            .child(Label::new(label).size(TextSize::XSmall).color(TextColor::Muted))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        Button::new((id, 0usize), "-")
-                            .variant(ButtonVariant::Secondary)
-                            .size(ControlSize::Small)
-                            .on_click(on_dec),
-                    )
-                    .child(
-                        Button::new((id, 1usize), "+")
-                            .variant(ButtonVariant::Secondary)
-                            .size(ControlSize::Small)
-                            .on_click(on_inc),
-                    ),
-            )
     }
 
     fn render_agent_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
