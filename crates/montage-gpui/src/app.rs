@@ -121,6 +121,8 @@ pub struct MontageApp {
     ruler_origin_x: Rc<Cell<Pixels>>,
     preview_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     drag: Option<TimelineDrag>,
+    clipboard_clip: Option<(TrackId, Clip)>,
+    root_focus: gpui::FocusHandle,
     right_tab: RightTab,
     text_input: Entity<TextInput>,
     text_input_clip_id: Option<ClipId>,
@@ -165,6 +167,7 @@ impl MontageApp {
                 animation: montage_core::ClipAnimation::default(),
                 transition_in: None,
                 speed: 1.0,
+                group_id: None,
                 audio: AudioParams::default(),
             };
             let starter_id = starter.id.clone();
@@ -257,6 +260,8 @@ impl MontageApp {
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
             preview_bounds: Rc::new(Cell::new(gpui::Bounds::default())),
             drag: None,
+            clipboard_clip: None,
+            root_focus: cx.focus_handle(),
             right_tab: RightTab::Inspector,
             text_input,
             text_input_clip_id,
@@ -586,6 +591,7 @@ impl MontageApp {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -629,6 +635,7 @@ impl MontageApp {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -682,6 +689,7 @@ impl MontageApp {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -1273,6 +1281,126 @@ impl MontageApp {
         cx.notify();
     }
 
+    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let shift = event.keystroke.modifiers.shift;
+
+        if ctrl {
+            match key {
+                "z" if shift => {
+                    if let Some(lbl) = self.session.redo() {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Redid: {lbl}");
+                        cx.notify();
+                    }
+                }
+                "z" => {
+                    if let Some(lbl) = self.session.undo() {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Undid: {lbl}");
+                        cx.notify();
+                    }
+                }
+                "y" => {
+                    if let Some(lbl) = self.session.redo() {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Redid: {lbl}");
+                        cx.notify();
+                    }
+                }
+                "c" => {
+                    if let Some(cid) = self.session.selected_clip_id().cloned()
+                        && let Some((track, clip)) = self.session.project().find_clip(&cid)
+                    {
+                        self.clipboard_clip = Some((track.id.clone(), clip.clone()));
+                        self.status_message = format!("Copied clip: {}", clip.name);
+                        cx.notify();
+                    }
+                }
+                "v" => {
+                    if let Some((track_id, mut clip)) = self.clipboard_clip.clone() {
+                        let new_id = ClipId::new();
+                        clip.id = new_id.clone();
+                        clip.group_id = None;
+                        clip.start_frame = self.session.playhead_frame();
+                        if self
+                            .session
+                            .apply(EditCommand::AddClip { track_id, clip })
+                            .is_ok()
+                        {
+                            self.session.select_clip(Some(new_id));
+                            self.refresh_preview(true);
+                            self.status_message = "Pasted clip at playhead".into();
+                            cx.notify();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        match key {
+            "space" => {
+                let next = !self.playing;
+                self.set_playing(next);
+                cx.notify();
+            }
+            "s" => {
+                if let Some(cid) = self.session.selected_clip_id().cloned() {
+                    let at = self.session.playhead_frame();
+                    if self
+                        .session
+                        .apply(EditCommand::SplitClip {
+                            clip_id: cid,
+                            at_frame: at,
+                        })
+                        .is_ok()
+                    {
+                        self.refresh_preview(true);
+                        self.status_message = format!("Split clip at frame {at}");
+                        cx.notify();
+                    }
+                }
+            }
+            "delete" | "backspace" => {
+                self.action_delete_selected(cx);
+            }
+            "m" => {
+                let frame = self.session.playhead_frame();
+                let count = self.session.project().markers.len() + 1;
+                if self
+                    .session
+                    .apply(EditCommand::AddMarker {
+                        frame,
+                        label: format!("M{count}"),
+                        color: [1.0, 0.78, 0.2, 1.0],
+                    })
+                    .is_ok()
+                {
+                    self.status_message = format!("Added marker M{count} at frame {frame}");
+                    cx.notify();
+                }
+            }
+            "left" => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_sub(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            "right" => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_add(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
     fn handle_timeline_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Lines(p) => (p.x * 24.0, p.y * 24.0),
@@ -1463,6 +1591,10 @@ impl Render for MontageApp {
                     .size_full()
                     .flex()
                     .flex_col()
+                    .track_focus(&self.root_focus)
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.handle_key_down(event, window, cx);
+                    }))
                     .on_mouse_move(cx.listener(|this, event, _, cx| {
                         this.handle_timeline_mouse_move(event, cx);
                     }))
@@ -2912,6 +3044,20 @@ impl MontageApp {
                 TimelineRuler::new("timeline-ruler", axis, &Timecode::new(fps), ruler_width)
                     .playhead(playhead_secs),
             )
+            .children(project.markers.iter().enumerate().map(|(mi, m)| {
+                let mx = axis.unit_to_x(m.frame as f64 / fps.max(1.0));
+                div()
+                    .id(("marker", mi))
+                    .absolute()
+                    .top(px(2.))
+                    .left(mx)
+                    .px(px(4.))
+                    .rounded(px(3.))
+                    .bg(theme.colors.accent)
+                    .text_xs()
+                    .text_color(theme.colors.on_accent)
+                    .child(m.label.clone())
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| {

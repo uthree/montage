@@ -337,12 +337,37 @@ fn apply_to_project(
                 .iter()
                 .position(|c| c.id == clip_id)
                 .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            let old_start = project.tracks[src_idx].clips[clip_pos].start_frame;
+            let group_id = project.tracks[src_idx].clips[clip_pos].group_id.clone();
+            let delta = start_frame as i64 - old_start as i64;
+
             let mut clip = project.tracks[src_idx].clips.remove(clip_pos);
             clip.start_frame = start_frame;
             outcome.clip_id = Some(clip.id.clone());
             outcome.track_id = Some(project.tracks[dst_idx].id.clone());
             project.tracks[dst_idx].clips.push(clip);
             project.tracks[dst_idx].clips.sort_by_key(|c| c.start_frame);
+
+            // Move any linked sibling clips sharing the same `group_id` by the same frame delta.
+            if let Some(gid) = group_id
+                && delta != 0
+            {
+                for track in &mut project.tracks {
+                    if track.locked {
+                        continue;
+                    }
+                    let mut changed = false;
+                    for c in &mut track.clips {
+                        if c.id != clip_id && c.group_id.as_ref() == Some(&gid) {
+                            c.start_frame = (c.start_frame as i64 + delta).max(0) as u64;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        track.clips.sort_by_key(|c| c.start_frame);
+                    }
+                }
+            }
         }
         EditCommand::TrimClip {
             clip_id,
@@ -427,7 +452,8 @@ fn apply_to_project(
                 effects: original.effects,
                 animation: original.animation.clone(),
                 transition_in: None,
-            speed: 1.0,
+                speed: original.speed,
+                group_id: None,
                 audio: original.audio,
             };
             let right_id = right_clip.id.clone();
@@ -450,10 +476,58 @@ fn apply_to_project(
             if project.tracks[track_idx].locked {
                 return Err(CoreError::InvalidOperation("track is locked".into()).into());
             }
+            let group_id = project.tracks[track_idx]
+                .clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .and_then(|c| c.group_id.clone());
             project.tracks[track_idx]
                 .clips
                 .retain(|c| c.id != clip_id);
+            if let Some(gid) = group_id {
+                for track in &mut project.tracks {
+                    if !track.locked {
+                        track.clips.retain(|c| c.group_id.as_ref() != Some(&gid));
+                    }
+                }
+            }
             outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::GroupClips { clip_ids } => {
+            if clip_ids.is_empty() {
+                return Err(CoreError::InvalidOperation("no clips specified to group".into()).into());
+            }
+            let gid = montage_core::GroupId::new();
+            for cid in &clip_ids {
+                if let Some(clip) = project.find_clip_mut(cid) {
+                    clip.group_id = Some(gid.clone());
+                }
+            }
+            outcome.clip_id = clip_ids.first().cloned();
+        }
+        EditCommand::UngroupClips { clip_ids } => {
+            for cid in &clip_ids {
+                if let Some(clip) = project.find_clip_mut(cid) {
+                    clip.group_id = None;
+                }
+            }
+            outcome.clip_id = clip_ids.first().cloned();
+        }
+        EditCommand::AddMarker {
+            frame,
+            label,
+            color,
+        } => {
+            project.markers.push(montage_core::TimelineMarker {
+                id: montage_core::MarkerId::new(),
+                frame,
+                label,
+                color,
+            });
+            project.markers.sort_by_key(|m| m.frame);
+        }
+        EditCommand::RemoveMarker { marker_id } => {
+            project.markers.retain(|m| m.id != marker_id);
         }
         EditCommand::UpdateClipTransform { clip_id, transform } => {
             let clip = project
@@ -575,6 +649,7 @@ fn apply_to_project(
                 animation: montage_core::ClipAnimation::default(),
                 transition_in: None,
                 speed: 0.0,
+                group_id: None,
                 audio: montage_core::AudioParams {
                     muted: true,
                     ..original.audio
@@ -608,6 +683,7 @@ fn apply_to_project(
                     animation: montage_core::ClipAnimation::default(),
                     transition_in: None,
                     speed: original.speed,
+                    group_id: None,
                     audio: original.audio,
                 };
                 track.clips.push(tail_clip);
@@ -855,6 +931,7 @@ mod tests {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         }
     }

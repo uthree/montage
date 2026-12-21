@@ -7,9 +7,9 @@ use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
     AssetId, AudioParams, Character, CharacterId, ChromaKey, Clip, ClipAnimation, ClipEffects,
-    ClipId, ClipSource, ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, PortraitRigKind,
-    TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, Transition, TransitionKind,
-    format_timecode, frames_to_secs, secs_to_frames,
+    ClipId, ClipSource, ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, MarkerId,
+    PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, Transition,
+    TransitionKind, format_timecode, frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
 use montage_session::{
@@ -421,6 +421,57 @@ pub fn all_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "required": ["clip_id"],
                 "properties": { "clip_id": { "type": "string" } }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "group_clips",
+            description: "Link multiple clips into a shared group so moving or deleting one moves/deletes all linked clips.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_ids"],
+                "properties": {
+                    "clip_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "ungroup_clips",
+            description: "Remove group linkage from one or more clips.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_ids"],
+                "properties": {
+                    "clip_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "add_marker",
+            description: "Pin a named marker on the timeline (chapter, cue, or cut note).",
+            input_schema: json!({
+                "type": "object",
+                "required": ["label"],
+                "properties": {
+                    "frame": { "type": "integer", "minimum": 0, "description": "Frame position (defaults to playhead)" },
+                    "sec": { "type": "number", "minimum": 0.0, "description": "Optional position in seconds" },
+                    "label": { "type": "string" },
+                    "color": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "remove_marker",
+            description: "Remove a timeline marker by its ID.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["marker_id"],
+                "properties": {
+                    "marker_id": { "type": "string" }
+                }
             }),
             safety: ToolSafety::ReversibleEdit,
         },
@@ -962,6 +1013,7 @@ pub fn dispatch_tool(
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 speed: 1.0,
+                group_id: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1022,6 +1074,7 @@ pub fn dispatch_tool(
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 speed: 1.0,
+                group_id: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1108,6 +1161,7 @@ pub fn dispatch_tool(
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 speed: 1.0,
+                group_id: None,
                     audio: AudioParams::default(),
                 });
             }
@@ -1461,6 +1515,7 @@ pub fn dispatch_tool(
                 animation: ClipAnimation::default(),
                 transition_in: None,
                 speed: 1.0,
+                group_id: None,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1521,6 +1576,67 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "deleted": clip_id })))
+        }
+        "group_clips" => {
+            let ids: Vec<ClipId> = parse_string_vec(args.get("clip_ids"))
+                .into_iter()
+                .map(ClipId::from)
+                .collect();
+            session
+                .apply(EditCommand::GroupClips {
+                    clip_ids: ids.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "grouped_count": ids.len() })))
+        }
+        "ungroup_clips" => {
+            let ids: Vec<ClipId> = parse_string_vec(args.get("clip_ids"))
+                .into_iter()
+                .map(ClipId::from)
+                .collect();
+            session
+                .apply(EditCommand::UngroupClips {
+                    clip_ids: ids.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "ungrouped_count": ids.len() })))
+        }
+        "add_marker" => {
+            let fps = session.project().canvas.fps;
+            let frame = if let Some(s) = args.get("sec").and_then(Value::as_f64) {
+                secs_to_frames(s, fps)
+            } else {
+                args.get("frame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| session.playhead_frame())
+            };
+            let label = req_str(&args, "label")?.to_string();
+            let color = if args.get("color").is_some() {
+                parse_rgba(&args, "color")?
+            } else {
+                [1.0, 0.78, 0.2, 1.0]
+            };
+            session
+                .apply(EditCommand::AddMarker {
+                    frame,
+                    label: label.clone(),
+                    color,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "frame": frame,
+                "timecode": format_timecode(frame, fps),
+                "label": label,
+            })))
+        }
+        "remove_marker" => {
+            let marker_id = MarkerId::from(req_str(&args, "marker_id")?);
+            session
+                .apply(EditCommand::RemoveMarker {
+                    marker_id: marker_id.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({ "removed": marker_id })))
         }
         "set_clip_transform" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);

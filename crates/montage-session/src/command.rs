@@ -2,8 +2,8 @@
 
 use montage_core::{
     AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipAnimation, ClipEffects,
-    ClipId, ColorGrade, DuckingConfig, FadeEnvelope, MediaAsset, PortraitExpression, TextOverlay,
-    TrackId, TrackKind, Transform2D, Transition,
+    ClipId, ColorGrade, DuckingConfig, FadeEnvelope, MarkerId, MediaAsset, PortraitExpression,
+    TextOverlay, TrackId, TrackKind, Transform2D, Transition,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
@@ -99,6 +99,30 @@ pub enum EditCommand {
     DeleteClip {
         /// Clip to remove.
         clip_id: ClipId,
+    },
+    /// Link multiple clips into a shared group so they move and delete together.
+    GroupClips {
+        /// Clips to link together.
+        clip_ids: Vec<ClipId>,
+    },
+    /// Remove group linkage from the given clips.
+    UngroupClips {
+        /// Clips to unlink.
+        clip_ids: Vec<ClipId>,
+    },
+    /// Add a named marker at a timeline frame.
+    AddMarker {
+        /// Frame position.
+        frame: u64,
+        /// Marker label.
+        label: String,
+        /// Marker RGBA color.
+        color: [f32; 4],
+    },
+    /// Remove a timeline marker by ID.
+    RemoveMarker {
+        /// Marker ID.
+        marker_id: MarkerId,
     },
     /// Replace a clip's 2-D spatial transform and opacity.
     UpdateClipTransform {
@@ -260,6 +284,10 @@ impl EditCommand {
             Self::TrimClip { .. } => "Trim clip",
             Self::SplitClip { .. } => "Split clip",
             Self::DeleteClip { .. } => "Delete clip",
+            Self::GroupClips { .. } => "Group clips",
+            Self::UngroupClips { .. } => "Ungroup clips",
+            Self::AddMarker { .. } => "Add marker",
+            Self::RemoveMarker { .. } => "Remove marker",
             Self::UpdateClipTransform { .. } => "Update transform",
             Self::UpdateClipColor { .. } => "Update color",
             Self::UpdateClipEffects { .. } => "Update clip effects",

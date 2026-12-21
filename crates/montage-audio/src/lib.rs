@@ -402,6 +402,7 @@ mod tests {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams {
                 volume: 0.5,
                 ..AudioParams::default()
@@ -463,6 +464,7 @@ mod tests {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         });
 
@@ -484,6 +486,7 @@ mod tests {
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         });
         project.tracks.push(voice_track);

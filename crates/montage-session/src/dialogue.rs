@@ -173,6 +173,7 @@ pub fn synthesize_and_place_dialogue(
         }
     };
 
+    let group_id = Some(montage_core::GroupId::new());
     let voice_clip_id = ClipId::new();
     let voice_clip = Clip {
         id: voice_clip_id.clone(),
@@ -190,6 +191,7 @@ pub fn synthesize_and_place_dialogue(
         animation: montage_core::ClipAnimation::default(),
         transition_in: None,
         speed: 1.0,
+        group_id: group_id.clone(),
         audio: AudioParams::default(),
     };
 
@@ -224,6 +226,7 @@ pub fn synthesize_and_place_dialogue(
         animation: montage_core::ClipAnimation::default(),
         transition_in: None,
         speed: 1.0,
+        group_id: group_id.clone(),
         audio: AudioParams::default(),
     };
 
@@ -293,8 +296,9 @@ pub fn synthesize_and_place_dialogue(
             video_fade: FadeEnvelope::default(),
         effects: montage_core::ClipEffects::default(),
         animation: montage_core::ClipAnimation::default(),
-        transition_in: None,
-        speed: 1.0,
+            transition_in: None,
+            speed: 1.0,
+            group_id,
             audio: AudioParams::default(),
         });
     }

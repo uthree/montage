@@ -61,6 +61,8 @@ macro_rules! define_id {
 define_id!(AssetId, "Unique identifier for an imported media asset.");
 define_id!(TrackId, "Unique identifier for a timeline track.");
 define_id!(ClipId, "Unique identifier for a clip placed on a track.");
+define_id!(GroupId, "Unique identifier linking multiple clips so they move and delete together.");
+define_id!(MarkerId, "Unique identifier for a named timeline marker.");
 define_id!(CharacterId, "Unique identifier for a YMM-style voice/subtitle character.");
 
 /// Media category of an imported asset.
@@ -786,6 +788,9 @@ pub struct Clip {
     /// Playback speed multiplier (`1.0` = normal, `2.0` = 2x fast, `0.5` = half speed, `0.0` = freeze frame).
     #[serde(default = "default_speed")]
     pub speed: f32,
+    /// Optional link/group identifier; clips sharing a `group_id` move and delete together.
+    #[serde(default)]
+    pub group_id: Option<GroupId>,
     /// Audio parameters.
     pub audio: AudioParams,
 }
@@ -1078,6 +1083,19 @@ fn default_subtitle_shadow_color() -> Option<[f32; 4]> {
     Some([0.0, 0.0, 0.0, 0.6])
 }
 
+/// A named marker pinned to a specific timeline frame (chapters, cues, cut points).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TimelineMarker {
+    /// Unique marker identifier.
+    pub id: MarkerId,
+    /// Timeline frame position.
+    pub frame: u64,
+    /// Short display label.
+    pub label: String,
+    /// RGBA color in `0.0..=1.0`.
+    pub color: [f32; 4],
+}
+
 /// Root document model serialized to `.montage` files.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
@@ -1091,6 +1109,9 @@ pub struct Project {
     pub assets: Vec<MediaAsset>,
     /// Ordered list of tracks.
     pub tracks: Vec<Track>,
+    /// Named timeline markers.
+    #[serde(default)]
+    pub markers: Vec<TimelineMarker>,
     /// YMM-style voice/subtitle character profiles.
     #[serde(default)]
     pub characters: Vec<Character>,
@@ -1112,6 +1133,7 @@ impl Project {
                 Track::new(TrackKind::Video, "V2"),
                 Track::new(TrackKind::Audio, "A1"),
             ],
+            markers: Vec::new(),
             characters: vec![Character::zundamon(), Character::metan()],
             voicevox_url: default_voicevox_url(),
         }
@@ -1214,6 +1236,7 @@ mod tests {
                 easing: Easing::Linear,
             }),
             speed: 1.0,
+            group_id: None,
             audio: AudioParams::default(),
         };
 
