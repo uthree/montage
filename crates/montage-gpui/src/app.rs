@@ -3,16 +3,19 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ControlSize, Direction,
-    EmptyState, IconName, Label, ListItem, LiveIndicator, Readout, SectionHeader, Segment,
-    SegmentedControl, Slider, StatusBar, TextColor, TextInput, TextInputEvent, TextSize, Theme,
-    TitleBar, Tone, WindowFrame,
+    EmptyState, IconName, Label, ListItem, LiveIndicator, ProgressBar, Readout, SectionHeader,
+    Segment, SegmentedControl, Slider, StatusBar, TextColor, TextInput, TextInputEvent, TextSize,
+    Theme, TitleBar, Tone, WindowFrame,
 };
 use atelier_bridge::{
     BridgeErrorCode, CliPaths, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
@@ -33,7 +36,9 @@ use montage_core::{
 };
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::install_command;
-use montage_session::{AudioPlayback, EditCommand, ExportOptions, RenderEngine, Session};
+use montage_session::{
+    AudioPlayback, EditCommand, ExportOptions, ExportReport, RenderEngine, Session,
+};
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
     tool_safety_catalog,
@@ -78,11 +83,19 @@ enum TimelineDrag {
     },
 }
 
+struct ExportJob {
+    current: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<ExportReport, String>>>>,
+}
+
 /// Main Montage desktop workspace view.
 pub struct MontageApp {
     session: Session,
     renderer: RenderEngine,
     audio_playback: Option<AudioPlayback>,
+    export_job: Option<ExportJob>,
     language: Language,
     appearance: Appearance,
     playing: bool,
@@ -199,6 +212,7 @@ impl MontageApp {
             session,
             renderer,
             audio_playback: AudioPlayback::new().ok(),
+            export_job: None,
             language,
             appearance: Appearance::Dark,
             playing: false,
@@ -226,6 +240,9 @@ impl MontageApp {
                     .await;
                 let keep_going = this.update(cx, |view, cx| {
                     let mut changed = view.poll_bridge();
+                    if view.poll_export_job() {
+                        changed = true;
+                    }
                     if view.playing {
                         let max_frame = view.session.project().duration_frames().max(1);
                         let next = (view.session.playhead_frame() + 1) % max_frame;
@@ -418,7 +435,33 @@ impl MontageApp {
         cx.notify();
     }
 
+    fn poll_export_job(&mut self) -> bool {
+        let Some(job) = self.export_job.as_ref() else {
+            return false;
+        };
+        let done = job.result.lock().ok().and_then(|mut g| g.take());
+        if let Some(res) = done {
+            self.export_job = None;
+            match res {
+                Ok(report) => {
+                    self.status_message = messages::export_complete(
+                        self.language,
+                        report.output_path.display().to_string(),
+                    );
+                }
+                Err(e) => {
+                    self.status_message = format!("Export failed: {e}");
+                }
+            }
+            return true;
+        }
+        true
+    }
+
     fn action_export_video(&mut self, cx: &mut Context<Self>) {
+        if self.export_job.is_some() {
+            return;
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter("MP4 Video", &["mp4"])
             .set_file_name("export.mp4")
@@ -427,23 +470,48 @@ impl MontageApp {
             return;
         };
 
-        let opts = ExportOptions {
-            output_path: path.clone(),
-            width: None,
-            height: None,
-            encoder: None,
-        };
-        match self.renderer.export_video(self.session.project(), &opts, |_, _| true) {
-            Ok(report) => {
-                self.status_message = messages::export_complete(
-                    self.language,
-                    report.output_path.display().to_string(),
-                );
-            }
-            Err(e) => {
-                self.status_message = format!("Export failed: {e}");
-            }
-        }
+        let project = self.session.project().clone();
+        let total_frames = project.duration_frames().max(1);
+        let current = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(total_frames));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let result: Arc<Mutex<Option<Result<ExportReport, String>>>> = Arc::new(Mutex::new(None));
+
+        let current_w = Arc::clone(&current);
+        let total_w = Arc::clone(&total);
+        let cancelled_w = Arc::clone(&cancelled);
+        let result_w = Arc::clone(&result);
+
+        std::thread::Builder::new()
+            .name("montage-export".into())
+            .spawn(move || {
+                let mut engine = RenderEngine::new(None);
+                let opts = ExportOptions {
+                    output_path: path,
+                    width: None,
+                    height: None,
+                    encoder: None,
+                };
+                let res = engine
+                    .export_video(&project, &opts, |cur, tot| {
+                        current_w.store(cur, Ordering::Relaxed);
+                        total_w.store(tot, Ordering::Relaxed);
+                        !cancelled_w.load(Ordering::Relaxed)
+                    })
+                    .map_err(|e| e.to_string());
+                if let Ok(mut guard) = result_w.lock() {
+                    *guard = Some(res);
+                }
+            })
+            .ok();
+
+        self.export_job = Some(ExportJob {
+            current,
+            total,
+            cancelled,
+            result,
+        });
+        self.status_message = "Exporting video...".into();
         cx.notify();
     }
 
@@ -1079,6 +1147,37 @@ impl Render for MontageApp {
         // Bottom pane: Multi-track Timeline
         let timeline_panel = self.render_timeline_panel(cx);
 
+        let export_bar = self.export_job.as_ref().map(|job| {
+            let cur = job.current.load(Ordering::Relaxed);
+            let tot = job.total.load(Ordering::Relaxed).max(1);
+            let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
+            let cancel_flag = Arc::clone(&job.cancelled);
+            div()
+                .w_full()
+                .px(px(12.))
+                .py(px(6.))
+                .bg(theme.colors.surface)
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    Label::new(messages::export_progress(self.language, cur, tot))
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Muted),
+                )
+                .child(div().flex_1().child(ProgressBar::new(frac)))
+                .child(
+                    Button::new("btn-cancel-export", self.tr(Key::ExportCancel))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Small)
+                        .on_click(move |_, _, _| {
+                            cancel_flag.store(true, Ordering::Relaxed);
+                        }),
+                )
+        });
+
         let status_bar = StatusBar::new()
             .message(self.status_message.clone())
             .trailing(
@@ -1114,6 +1213,7 @@ impl Render for MontageApp {
                         }),
                     )
                     .child(title_bar)
+                    .when_some(export_bar, |el, bar| el.child(bar))
                     .child(
                         div()
                             .flex_1()

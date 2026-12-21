@@ -386,9 +386,10 @@ impl RenderEngine {
         let width = width - (width % 2);
         let height = height - (height % 2);
 
-        let encoder_kind = options
-            .encoder
-            .unwrap_or_else(|| *detect_encoders(&paths).first().unwrap_or(&VideoEncoder::X264));
+        let encoder_candidates: Vec<VideoEncoder> = match options.encoder {
+            Some(explicit) => vec![explicit],
+            None => detect_encoders(&paths),
+        };
 
         // Decode & mix audio if any audible media assets exist.
         let sample_rate = project.canvas.sample_rate;
@@ -420,40 +421,68 @@ impl RenderEngine {
             None
         };
 
-        let mut encoder = FfmpegEncoder::spawn(
-            &paths,
-            &options.output_path,
-            width,
-            height,
-            project.canvas.fps,
-            encoder_kind,
-            temp_wav.as_ref().map(|w| w.path()),
-        )
-        .map_err(|e| SessionError::Media(e.to_string()))?;
+        let mut last_err = None;
+        for encoder_kind in encoder_candidates {
+            let mut encoder = match FfmpegEncoder::spawn(
+                &paths,
+                &options.output_path,
+                width,
+                height,
+                project.canvas.fps,
+                encoder_kind,
+                temp_wav.as_ref().map(|w| w.path()),
+            ) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    last_err = Some(SessionError::Media(e.to_string()));
+                    continue;
+                }
+            };
 
-        let mut written = 0u64;
-        for frame in 0..total_frames {
-            let rgba = self.render_frame(project, frame, width, height)?;
-            encoder
-                .write_frame(&rgba)
-                .map_err(|e| SessionError::Media(e.to_string()))?;
-            written += 1;
-            if !on_progress(written, total_frames) {
-                break;
+            let mut written = 0u64;
+            let mut cancelled = false;
+            let mut write_failed = None;
+            for frame in 0..total_frames {
+                let rgba = self.render_frame(project, frame, width, height)?;
+                if let Err(e) = encoder.write_frame(&rgba) {
+                    write_failed = Some(SessionError::Media(e.to_string()));
+                    break;
+                }
+                written += 1;
+                if !on_progress(written, total_frames) {
+                    cancelled = true;
+                    break;
+                }
+            }
+
+            if let Some(err) = write_failed {
+                let _ = encoder.finish();
+                last_err = Some(err);
+                continue;
+            }
+
+            match encoder.finish() {
+                Ok(()) => {
+                    if cancelled {
+                        let _ = std::fs::remove_file(&options.output_path);
+                        return Err(SessionError::Media("export cancelled".into()));
+                    }
+                    return Ok(ExportReport {
+                        output_path: options.output_path.clone(),
+                        frames_written: written,
+                        width,
+                        height,
+                        encoder: encoder_kind,
+                    });
+                }
+                Err(e) => {
+                    last_err = Some(SessionError::Media(e.to_string()));
+                    continue;
+                }
             }
         }
 
-        encoder
-            .finish()
-            .map_err(|e| SessionError::Media(e.to_string()))?;
-
-        Ok(ExportReport {
-            output_path: options.output_path.clone(),
-            frames_written: written,
-            width,
-            height,
-            encoder: encoder_kind,
-        })
+        Err(last_err.unwrap_or_else(|| SessionError::Media("no working ffmpeg encoder found".into())))
     }
 }
 
