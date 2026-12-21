@@ -156,6 +156,24 @@ pub enum EditCommand {
         /// New entry transition (`None` clears transition).
         transition_in: Option<Transition>,
     },
+    /// Change a clip's playback speed (`0.0` = freeze frame, `0.25..=8.0` = slow/fast).
+    UpdateClipSpeed {
+        /// Target clip.
+        clip_id: ClipId,
+        /// New speed multiplier.
+        speed: f32,
+        /// When `true` and both old/new speeds are > 0, adjusts `duration_frames` inversely.
+        adjust_duration: bool,
+    },
+    /// Insert a freeze-frame segment at `at_frame` inside `clip_id`, shifting the tail right by `hold_frames`.
+    FreezeFrame {
+        /// Target clip to freeze.
+        clip_id: ClipId,
+        /// Timeline frame at which to freeze.
+        at_frame: u64,
+        /// Duration of the frozen hold in frames.
+        hold_frames: u64,
+    },
     /// Update a standing-character portrait clip's expression, parts, or blink settings.
     UpdatePortraitExpression {
         /// Target clip (must have `ClipSource::Portrait`).
@@ -250,6 +268,8 @@ impl EditCommand {
             Self::UpdateClipText { .. } => "Update text overlay",
             Self::UpdateClipAnimation { .. } => "Update clip animation",
             Self::UpdateClipTransition { .. } => "Update clip transition",
+            Self::UpdateClipSpeed { .. } => "Change clip speed",
+            Self::FreezeFrame { .. } => "Insert freeze frame",
             Self::UpdatePortraitExpression { .. } => "Update portrait expression",
             Self::CutRange { .. } => "Cut timeline range",
             Self::AddBatchClips { .. } => "Add clips",

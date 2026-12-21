@@ -189,6 +189,7 @@ pub fn synthesize_and_place_dialogue(
         effects: montage_core::ClipEffects::default(),
         animation: montage_core::ClipAnimation::default(),
         transition_in: None,
+        speed: 1.0,
         audio: AudioParams::default(),
     };
 
@@ -222,6 +223,7 @@ pub fn synthesize_and_place_dialogue(
         effects: montage_core::ClipEffects::default(),
         animation: montage_core::ClipAnimation::default(),
         transition_in: None,
+        speed: 1.0,
         audio: AudioParams::default(),
     };
 
@@ -292,6 +294,7 @@ pub fn synthesize_and_place_dialogue(
         effects: montage_core::ClipEffects::default(),
         animation: montage_core::ClipAnimation::default(),
         transition_in: None,
+        speed: 1.0,
             audio: AudioParams::default(),
         });
     }

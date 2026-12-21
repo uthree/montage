@@ -459,7 +459,11 @@ impl RenderEngine {
                                 }
                             }
                             MediaKind::Video => {
-                                let source_frame = source_in_frame + (frame - clip.start_frame);
+                                let local = frame.saturating_sub(clip.start_frame);
+                                let scaled_offset =
+                                    ((local as f64) * f64::from(clip.speed.max(0.0))).round()
+                                        as u64;
+                                let source_frame = source_in_frame.saturating_add(scaled_offset);
                                 let cache_key = (asset_id.clone(), source_frame, width, height);
                                 if !self.video_cache.contains_key(&cache_key) {
                                     let decoded = if let Some(paths) = &self.ffmpeg_paths {

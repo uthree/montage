@@ -780,11 +780,18 @@ pub struct Clip {
     /// Optional keyframe animation layered on top of `transform`.
     #[serde(default)]
     pub animation: ClipAnimation,
-    /// Optional entry transition applied at the start of the clip.
+    /// Entry transition applied at the start of the clip.
     #[serde(default)]
     pub transition_in: Option<Transition>,
+    /// Playback speed multiplier (`1.0` = normal, `2.0` = 2x fast, `0.5` = half speed, `0.0` = freeze frame).
+    #[serde(default = "default_speed")]
+    pub speed: f32,
     /// Audio parameters.
     pub audio: AudioParams,
+}
+
+fn default_speed() -> f32 {
+    1.0
 }
 
 impl Clip {
@@ -1206,6 +1213,7 @@ mod tests {
                 duration_frames: 10,
                 easing: Easing::Linear,
             }),
+            speed: 1.0,
             audio: AudioParams::default(),
         };
 

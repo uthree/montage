@@ -164,6 +164,7 @@ impl MontageApp {
                 effects: montage_core::ClipEffects::default(),
                 animation: montage_core::ClipAnimation::default(),
                 transition_in: None,
+                speed: 1.0,
                 audio: AudioParams::default(),
             };
             let starter_id = starter.id.clone();
@@ -584,6 +585,7 @@ impl MontageApp {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -626,6 +628,7 @@ impl MontageApp {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -678,6 +681,7 @@ impl MontageApp {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         };
         let cid = clip.id.clone();
@@ -2216,6 +2220,60 @@ impl MontageApp {
                                             clip_id: c.id.clone(),
                                             effects: fx,
                                         }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+            .child(SectionHeader::new("Speed & Freeze Frame"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children([
+                        ("spd-05", "0.5x", 0.5_f32),
+                        ("spd-10", "1x", 1.0_f32),
+                        ("spd-15", "1.5x", 1.5_f32),
+                        ("spd-20", "2x", 2.0_f32),
+                        ("spd-40", "4x", 4.0_f32),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, spd)| {
+                        let active = (clip.speed - spd).abs() < 0.05;
+                        Button::new(id, label)
+                            .size(ControlSize::Small)
+                            .variant(if active {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::UpdateClipSpeed {
+                                        clip_id: c.id.clone(),
+                                        speed: spd,
+                                        adjust_duration: true,
+                                    },
+                                    cx,
+                                );
+                            }))
+                    }))
+                    .child(
+                        Button::new("btn-freeze-frame", "Freeze 2s")
+                            .size(ControlSize::Small)
+                            .variant(ButtonVariant::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let at = this.session.playhead_frame();
+                                let hold = (this.session.project().canvas.fps.to_f64() * 2.0)
+                                    .round()
+                                    .max(1.0) as u64;
+                                this.adjust_selected_clip(
+                                    |c| EditCommand::FreezeFrame {
+                                        clip_id: c.id.clone(),
+                                        at_frame: at,
+                                        hold_frames: hold,
                                     },
                                     cx,
                                 );

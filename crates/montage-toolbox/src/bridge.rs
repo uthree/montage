@@ -43,6 +43,8 @@ pub const REVERSIBLE_TOOLS: &[&str] = &[
     "set_clip_fade",
     "set_clip_animation",
     "set_clip_transition",
+    "set_clip_speed",
+    "insert_freeze_frame",
     "set_clip_audio",
     "set_clip_text",
     "set_portrait_expression",

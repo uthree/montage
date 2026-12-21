@@ -51,7 +51,7 @@ pub fn mix_project_audio(
         }
         let mut buf: Option<Vec<f32>> = None;
         for clip in &track.clips {
-            if clip.audio.muted || clip.audio.volume <= 0.0 {
+            if clip.audio.muted || clip.audio.volume <= 0.0 || clip.speed <= 0.001 {
                 continue;
             }
             let ClipSource::Media {
@@ -81,12 +81,18 @@ pub fn mix_project_audio(
 
             let track_buf = buf.get_or_insert_with(|| vec![0.0_f32; total_samples_per_ch * 2]);
             let src_frames_avail = src_pcm.len() / 2;
+            let speed = f64::from(clip.speed.clamp(0.05, 16.0));
             for i in 0..clip_samples {
                 let dst_f = dst_start + i;
-                let src_f = src_start + i;
+                let src_pos = src_start as f64 + (i as f64) * speed;
+                let src_f = src_pos.floor() as usize;
                 if dst_f >= total_samples_per_ch || src_f >= src_frames_avail {
                     break;
                 }
+                let frac = (src_pos - src_f as f64) as f32;
+                let next_f = (src_f + 1).min(src_frames_avail - 1);
+                let l = src_pcm[src_f * 2] * (1.0 - frac) + src_pcm[next_f * 2] * frac;
+                let r = src_pcm[src_f * 2 + 1] * (1.0 - frac) + src_pcm[next_f * 2 + 1] * frac;
                 let mut env = clip.audio.volume;
                 if fade_in_samples > 0 && i < fade_in_samples {
                     env *= i as f32 / fade_in_samples as f32;
@@ -97,8 +103,8 @@ pub fn mix_project_audio(
                         env *= rem.saturating_sub(1) as f32 / fade_out_samples as f32;
                     }
                 }
-                track_buf[dst_f * 2] += src_pcm[src_f * 2] * env;
-                track_buf[dst_f * 2 + 1] += src_pcm[src_f * 2 + 1] * env;
+                track_buf[dst_f * 2] += l * env;
+                track_buf[dst_f * 2 + 1] += r * env;
             }
         }
         track_buffers.push(buf);
@@ -395,6 +401,7 @@ mod tests {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams {
                 volume: 0.5,
                 ..AudioParams::default()
@@ -455,6 +462,7 @@ mod tests {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         });
 
@@ -475,6 +483,7 @@ mod tests {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         });
         project.tracks.push(voice_track);

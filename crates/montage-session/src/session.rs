@@ -427,6 +427,7 @@ fn apply_to_project(
                 effects: original.effects,
                 animation: original.animation.clone(),
                 transition_in: None,
+            speed: 1.0,
                 audio: original.audio,
             };
             let right_id = right_clip.id.clone();
@@ -505,6 +506,114 @@ fn apply_to_project(
                 .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
             clip.transition_in = transition_in;
             outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::UpdateClipSpeed {
+            clip_id,
+            speed,
+            adjust_duration,
+        } => {
+            let clip = project
+                .find_clip_mut(&clip_id)
+                .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            let new_speed = speed.clamp(0.0, 16.0);
+            if adjust_duration && clip.speed > 0.001 && new_speed > 0.001 {
+                let ratio = f64::from(clip.speed) / f64::from(new_speed);
+                clip.duration_frames =
+                    ((clip.duration_frames as f64) * ratio).round().max(1.0) as u64;
+            }
+            clip.speed = new_speed;
+            outcome.clip_id = Some(clip_id);
+        }
+        EditCommand::FreezeFrame {
+            clip_id,
+            at_frame,
+            hold_frames,
+        } => {
+            let hold_frames = hold_frames.max(1);
+            let mut found = None;
+            for (ti, track) in project.tracks.iter().enumerate() {
+                if let Some(ci) = track.clips.iter().position(|c| c.id == clip_id) {
+                    found = Some((ti, ci));
+                    break;
+                }
+            }
+            let (ti, ci) = found.ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
+            let original = project.tracks[ti].clips[ci].clone();
+            if !original.contains_frame(at_frame) {
+                return Err(CoreError::InvalidOperation(
+                    "freeze frame position must lie inside the clip".into(),
+                )
+                .into());
+            }
+            let offset = at_frame - original.start_frame;
+            let freeze_source = match &original.source {
+                ClipSource::Media {
+                    asset_id,
+                    source_in_frame,
+                } => {
+                    let src_delta =
+                        ((offset as f64) * f64::from(original.speed.max(0.0))).round() as u64;
+                    ClipSource::Media {
+                        asset_id: asset_id.clone(),
+                        source_in_frame: source_in_frame.saturating_add(src_delta),
+                    }
+                }
+                other => other.clone(),
+            };
+
+            let freeze_id = ClipId::new();
+            let freeze_clip = Clip {
+                id: freeze_id.clone(),
+                name: format!("{} (Freeze)", original.name),
+                source: freeze_source.clone(),
+                start_frame: at_frame,
+                duration_frames: hold_frames,
+                transform: original.transform,
+                color: original.color,
+                video_fade: montage_core::FadeEnvelope::default(),
+                effects: original.effects,
+                animation: montage_core::ClipAnimation::default(),
+                transition_in: None,
+                speed: 0.0,
+                audio: montage_core::AudioParams {
+                    muted: true,
+                    ..original.audio
+                },
+            };
+
+            let tail_dur = original.end_frame().saturating_sub(at_frame);
+            let track = &mut project.tracks[ti];
+            for c in &mut track.clips {
+                if c.id != original.id && c.start_frame >= at_frame {
+                    c.start_frame = c.start_frame.saturating_add(hold_frames);
+                }
+            }
+            if offset > 0 {
+                track.clips[ci].duration_frames = offset;
+            } else {
+                track.clips.remove(ci);
+            }
+            track.clips.push(freeze_clip);
+            if tail_dur > 0 {
+                let tail_clip = Clip {
+                    id: ClipId::new(),
+                    name: original.name.clone(),
+                    source: freeze_source,
+                    start_frame: at_frame.saturating_add(hold_frames),
+                    duration_frames: tail_dur,
+                    transform: original.transform,
+                    color: original.color,
+                    video_fade: original.video_fade,
+                    effects: original.effects,
+                    animation: montage_core::ClipAnimation::default(),
+                    transition_in: None,
+                    speed: original.speed,
+                    audio: original.audio,
+                };
+                track.clips.push(tail_clip);
+            }
+            track.clips.sort_by_key(|c| c.start_frame);
+            outcome.clip_id = Some(freeze_id);
         }
         EditCommand::UpdatePortraitExpression {
             clip_id,
@@ -745,6 +854,7 @@ mod tests {
             effects: montage_core::ClipEffects::default(),
             animation: montage_core::ClipAnimation::default(),
             transition_in: None,
+            speed: 1.0,
             audio: AudioParams::default(),
         }
     }

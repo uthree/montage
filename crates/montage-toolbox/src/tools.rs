@@ -526,6 +526,34 @@ pub fn all_tools() -> Vec<ToolDef> {
             safety: ToolSafety::ReversibleEdit,
         },
         ToolDef {
+            name: "set_clip_speed",
+            description: "Change a clip's playback speed (e.g., 0.5 for slow motion, 2.0 for 2x fast-forward, 0.0 for freeze frame).",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id", "speed"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "speed": { "type": "number", "minimum": 0.0, "maximum": 16.0 },
+                    "adjust_duration": { "type": "boolean", "default": true, "description": "Automatically scale clip duration inversely with speed" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "insert_freeze_frame",
+            description: "Freeze a clip at the specified frame or time for a given hold duration, pushing the rest of the clip right.",
+            input_schema: json!({
+                "type": "object",
+                "required": ["clip_id"],
+                "properties": {
+                    "clip_id": { "type": "string" },
+                    "at_frame": { "type": "integer", "minimum": 0, "description": "Timeline frame to freeze (defaults to current playhead)" },
+                    "hold_secs": { "type": "number", "minimum": 0.1, "default": 2.0, "description": "Duration of the freeze frame in seconds" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
             name: "set_clip_audio",
             description: "Set a clip's audio volume (0..2), mute flag, and audio fades.",
             input_schema: json!({
@@ -933,6 +961,7 @@ pub fn dispatch_tool(
                 effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
+                speed: 1.0,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -992,6 +1021,7 @@ pub fn dispatch_tool(
                 effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
+                speed: 1.0,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1077,6 +1107,7 @@ pub fn dispatch_tool(
                 effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
+                speed: 1.0,
                     audio: AudioParams::default(),
                 });
             }
@@ -1429,6 +1460,7 @@ pub fn dispatch_tool(
                 effects: ClipEffects::default(),
                 animation: ClipAnimation::default(),
                 transition_in: None,
+                speed: 1.0,
                 audio: AudioParams::default(),
             };
             let out = session
@@ -1711,6 +1743,61 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "clip_id": clip_id, "transition_in": transition_in })))
+        }
+        "set_clip_speed" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let speed = args
+                .get("speed")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| ToolboxError::InvalidArg("missing number 'speed'".into()))?
+                as f32;
+            let adjust_duration = args
+                .get("adjust_duration")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            session
+                .apply(EditCommand::UpdateClipSpeed {
+                    clip_id: clip_id.clone(),
+                    speed,
+                    adjust_duration,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            let dur = session
+                .project()
+                .find_clip(&clip_id)
+                .map(|(_, c)| c.duration_frames)
+                .unwrap_or(0);
+            Ok(ToolOutput::json(json!({
+                "clip_id": clip_id,
+                "speed": speed,
+                "duration_frames": dur,
+            })))
+        }
+        "insert_freeze_frame" => {
+            let clip_id = ClipId::from(req_str(&args, "clip_id")?);
+            let fps = session.project().canvas.fps;
+            let at_frame = args
+                .get("at_frame")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| session.playhead_frame());
+            let hold_secs = args
+                .get("hold_secs")
+                .and_then(Value::as_f64)
+                .unwrap_or(2.0)
+                .max(0.1);
+            let hold_frames = secs_to_frames(hold_secs, fps).max(1);
+            let out = session
+                .apply(EditCommand::FreezeFrame {
+                    clip_id,
+                    at_frame,
+                    hold_frames,
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "freeze_clip_id": out.clip_id,
+                "at_frame": at_frame,
+                "hold_frames": hold_frames,
+            })))
         }
         "set_clip_audio" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
