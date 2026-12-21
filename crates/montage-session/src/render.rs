@@ -82,6 +82,7 @@ pub struct RenderEngine {
     video_cache_order: VecDeque<(AssetId, u64, u32, u32)>,
     stream_decoders: HashMap<(AssetId, u32, u32), FfmpegStreamDecoder>,
     audio_pcm_cache: HashMap<(AssetId, u32), Vec<f32>>,
+    waveform_cache: HashMap<AssetId, Vec<f32>>,
 }
 
 impl Default for RenderEngine {
@@ -104,6 +105,7 @@ impl RenderEngine {
             video_cache_order: VecDeque::new(),
             stream_decoders: HashMap::new(),
             audio_pcm_cache: HashMap::new(),
+            waveform_cache: HashMap::new(),
         }
     }
 
@@ -114,7 +116,47 @@ impl RenderEngine {
         self.video_cache_order.clear();
         self.stream_decoders.clear();
         self.audio_pcm_cache.clear();
+        self.waveform_cache.clear();
         self.portrait_composer.clear();
+    }
+
+    /// Ensures cached waveform peaks exist for every audio-bearing asset in `project`.
+    pub fn ensure_waveforms(&mut self, project: &Project) {
+        for asset in &project.assets {
+            if asset.has_audio && !self.waveform_cache.contains_key(&asset.id) {
+                let _ = self.waveform_peaks(asset, 64);
+            }
+        }
+    }
+
+    /// Returns cached waveform peaks without doing any I/O (for lock-free UI rendering).
+    pub fn cached_waveform_peaks(&self, asset_id: &AssetId, bins: usize) -> Option<Vec<f32>> {
+        self.waveform_cache
+            .get(asset_id)
+            .map(|peaks| resample_peaks(peaks, bins))
+    }
+
+    /// Returns cached normalized waveform peak buckets (`0.0..=1.0`) for an audio-bearing asset.
+    pub fn waveform_peaks(&mut self, asset: &MediaAsset, bins: usize) -> Vec<f32> {
+        if !asset.has_audio || bins == 0 {
+            return Vec::new();
+        }
+        if let Some(cached) = self.waveform_cache.get(&asset.id) {
+            return resample_peaks(cached, bins);
+        }
+        let sample_rate = 16_000;
+        let pcm = if let Some(cached_pcm) = self.audio_pcm_cache.get(&(asset.id.clone(), 48_000)) {
+            cached_pcm.clone()
+        } else if let Some(paths) = self.ffmpeg_paths.clone() {
+            FfmpegDecoder::new(Some(paths))
+                .decode_audio_pcm(&asset.path, sample_rate)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let peaks = montage_audio::compute_waveform_peaks(&pcm, 256);
+        self.waveform_cache.insert(asset.id.clone(), peaks.clone());
+        resample_peaks(&peaks, bins)
     }
 
     /// Inspects a standing-character rig (YMM4 folder, `.psd` file, or static image) for its parts/layers.
@@ -719,6 +761,30 @@ impl AudioPlayback {
     pub fn pause(&self) {
         self.player.pause();
     }
+}
+
+fn resample_peaks(peaks: &[f32], bins: usize) -> Vec<f32> {
+    if peaks.is_empty() || bins == 0 {
+        return Vec::new();
+    }
+    if peaks.len() == bins {
+        return peaks.to_vec();
+    }
+    let mut out = vec![0.0_f32; bins];
+    for (i, dst) in out.iter_mut().enumerate() {
+        let start = (i * peaks.len()) / bins;
+        let end = (((i + 1) * peaks.len()) / bins)
+            .max(start + 1)
+            .min(peaks.len());
+        let mut max_v = 0.0_f32;
+        for &v in &peaks[start..end] {
+            if v > max_v {
+                max_v = v;
+            }
+        }
+        *dst = max_v;
+    }
+    out
 }
 
 fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, SessionError> {

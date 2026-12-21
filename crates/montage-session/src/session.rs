@@ -257,6 +257,13 @@ fn apply_to_project(
             }
             outcome.track_id = Some(track_id);
         }
+        EditCommand::SetTrackDucking { track_id, ducking } => {
+            let track = project
+                .track_mut(&track_id)
+                .ok_or_else(|| CoreError::TrackNotFound(track_id.to_string()))?;
+            track.ducking = ducking;
+            outcome.track_id = Some(track_id);
+        }
         EditCommand::ImportAsset { asset } => {
             outcome.asset_id = Some(asset.id.clone());
             project.assets.push(asset);

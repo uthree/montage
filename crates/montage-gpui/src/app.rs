@@ -340,10 +340,11 @@ impl MontageApp {
     }
 
     fn refresh_preview(&mut self, force: bool) {
-        if force
-            && let Some(audio) = self.audio_playback.as_mut()
-        {
-            audio.invalidate();
+        if force {
+            self.renderer.ensure_waveforms(self.session.project());
+            if let Some(audio) = self.audio_playback.as_mut() {
+                audio.invalidate();
+            }
         }
         let frame = self.session.playhead_frame();
         if !force && self.preview_frame_cached == Some(frame) {
@@ -2331,10 +2332,13 @@ impl MontageApp {
             let stripe = theme.categorical(t_idx);
             let is_muted = track.muted;
             let is_hidden = track.hidden;
+            let is_ducking = track.ducking.as_ref().is_some_and(|d| d.enabled);
+            let is_audio_track = track.kind == TrackKind::Audio;
             let track_id_mute = track_id.clone();
             let track_id_hide = track_id.clone();
+            let track_id_duck = track_id.clone();
 
-            let header = TrackHeader::new(("track-hdr", t_idx), track.name.clone())
+            let mut header = TrackHeader::new(("track-hdr", t_idx), track.name.clone())
                 .stripe(stripe)
                 .control(
                     Button::new(("trk-m", t_idx), "M")
@@ -2351,10 +2355,39 @@ impl MontageApp {
                                 hidden: None,
                                 locked: None,
                             });
+                            if let Some(audio) = &mut this.audio_playback {
+                                audio.invalidate();
+                            }
                             cx.notify();
                         })),
-                )
-                .control(
+                );
+            if is_audio_track {
+                header = header.control(
+                    Button::new(("trk-d", t_idx), "D")
+                        .variant(if is_ducking {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .size(ControlSize::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let next = if is_ducking {
+                                None
+                            } else {
+                                Some(montage_core::DuckingConfig::default())
+                            };
+                            let _ = this.session.apply(EditCommand::SetTrackDucking {
+                                track_id: track_id_duck.clone(),
+                                ducking: next,
+                            });
+                            if let Some(audio) = &mut this.audio_playback {
+                                audio.invalidate();
+                            }
+                            cx.notify();
+                        })),
+                );
+            } else {
+                header = header.control(
                     Button::new(("trk-h", t_idx), "H")
                         .variant(if is_hidden {
                             ButtonVariant::Primary
@@ -2373,6 +2406,7 @@ impl MontageApp {
                             cx.notify();
                         })),
                 );
+            }
 
             let lane_track_id = track_id.clone();
             let mut lane = div()
@@ -2433,44 +2467,82 @@ impl MontageApp {
                 let cid_left = clip.id.clone();
                 let cid_right = clip.id.clone();
 
+                // Build optional audio waveform overlay bars when this clip references an audio asset.
+                let waveform_overlay = if let ClipSource::Media { asset_id, .. } = &clip.source {
+                    let bins = ((f32::from(width) / 4.0).round() as usize).clamp(8, 96);
+                    self.renderer
+                        .cached_waveform_peaks(asset_id, bins)
+                        .filter(|p| !p.is_empty())
+                        .map(|peaks| {
+                            let bar_color = theme.colors.on_accent.opacity(0.32);
+                            let mut row = div()
+                                .absolute()
+                                .inset_0()
+                                .px(px(6.))
+                                .py(px(3.))
+                                .flex()
+                                .items_center()
+                                .gap(px(1.));
+                            for peak in peaks {
+                                let bar_h = (peak * 28.0).clamp(2.0, 28.0);
+                                row = row.child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(bar_h))
+                                        .rounded(px(1.))
+                                        .bg(bar_color),
+                                );
+                            }
+                            row
+                        })
+                } else {
+                    None
+                };
+
+                let mut clip_box = div()
+                    .id(("clip", t_idx * 10_000 + c_idx))
+                    .absolute()
+                    .top(px(4.))
+                    .bottom(px(4.))
+                    .left(left)
+                    .w(width)
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(theme.shape.radius_sm)
+                    .bg(if selected {
+                        theme.colors.accent
+                    } else {
+                        stripe.opacity(0.75)
+                    })
+                    .border_1()
+                    .border_color(if selected {
+                        theme.colors.text
+                    } else {
+                        theme.colors.border
+                    })
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.session.select_clip(Some(cid_move.clone()));
+                            this.drag = Some(TimelineDrag::MoveClip {
+                                clip_id: cid_move.clone(),
+                                original_start: orig_start,
+                                original_track_id: tid_move.clone(),
+                                target_track_id: tid_move.clone(),
+                                anchor_x: event.position.x,
+                                current_start: orig_start,
+                            });
+                            cx.notify();
+                        }),
+                    );
+                if let Some(wf) = waveform_overlay {
+                    clip_box = clip_box.child(wf);
+                }
+
                 lane = lane.child(
-                    div()
-                        .id(("clip", t_idx * 10_000 + c_idx))
-                        .absolute()
-                        .top(px(4.))
-                        .bottom(px(4.))
-                        .left(left)
-                        .w(width)
-                        .flex()
-                        .items_center()
-                        .rounded(theme.shape.radius_sm)
-                        .bg(if selected {
-                            theme.colors.accent
-                        } else {
-                            stripe.opacity(0.75)
-                        })
-                        .border_1()
-                        .border_color(if selected {
-                            theme.colors.text
-                        } else {
-                            theme.colors.border
-                        })
-                        .cursor_grab()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.session.select_clip(Some(cid_move.clone()));
-                                this.drag = Some(TimelineDrag::MoveClip {
-                                    clip_id: cid_move.clone(),
-                                    original_start: orig_start,
-                                    original_track_id: tid_move.clone(),
-                                    target_track_id: tid_move.clone(),
-                                    anchor_x: event.position.x,
-                                    current_start: orig_start,
-                                });
-                                cx.notify();
-                            }),
-                        )
+                    clip_box
                         .child(
                             div()
                                 .id(("trim-l", t_idx * 10_000 + c_idx))

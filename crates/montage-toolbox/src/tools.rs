@@ -7,7 +7,7 @@ use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
     AssetId, AudioParams, Character, CharacterId, Clip, ClipId, ClipSource, ColorGrade,
-    FadeEnvelope, PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind,
+    DuckingConfig, FadeEnvelope, PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind,
     Transform2D, format_timecode, frames_to_secs, secs_to_frames,
 };
 use montage_media::VideoEncoder;
@@ -186,6 +186,24 @@ pub fn all_tools() -> Vec<ToolDef> {
                     "muted": { "type": "boolean" },
                     "hidden": { "type": "boolean" },
                     "locked": { "type": "boolean" }
+                }
+            }),
+            safety: ToolSafety::ReversibleEdit,
+        },
+        ToolDef {
+            name: "set_track_ducking",
+            description: "Enable or disable automatic sidechain ducking on an audio track (e.g., lower BGM whenever Voice speaks).",
+            input_schema: json!({
+                "type": "object",
+                "required": ["track_id", "enabled"],
+                "properties": {
+                    "track_id": { "type": "string" },
+                    "enabled": { "type": "boolean" },
+                    "source_track_id": { "type": "string", "description": "Optional trigger track ID; omit to auto-detect Voice track" },
+                    "threshold_db": { "type": "number", "default": -30.0 },
+                    "reduction_db": { "type": "number", "default": -12.0 },
+                    "attack_ms": { "type": "number", "default": 40.0 },
+                    "release_ms": { "type": "number", "default": 250.0 }
                 }
             }),
             safety: ToolSafety::ReversibleEdit,
@@ -759,6 +777,50 @@ pub fn dispatch_tool(
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({ "track_id": out.track_id })))
+        }
+        "set_track_ducking" => {
+            let track_id = TrackId::from(req_str(&args, "track_id")?);
+            let enabled = args
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| ToolboxError::InvalidArg("missing boolean 'enabled'".into()))?;
+            let ducking = if enabled {
+                Some(DuckingConfig {
+                    enabled: true,
+                    source_track_id: args
+                        .get("source_track_id")
+                        .and_then(Value::as_str)
+                        .map(TrackId::from),
+                    threshold_db: args
+                        .get("threshold_db")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(-30.0) as f32,
+                    reduction_db: args
+                        .get("reduction_db")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(-12.0) as f32,
+                    attack_ms: args
+                        .get("attack_ms")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(40.0) as f32,
+                    release_ms: args
+                        .get("release_ms")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(250.0) as f32,
+                })
+            } else {
+                None
+            };
+            let out = session
+                .apply(EditCommand::SetTrackDucking {
+                    track_id,
+                    ducking: ducking.clone(),
+                })
+                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            Ok(ToolOutput::json(json!({
+                "track_id": out.track_id,
+                "ducking": ducking,
+            })))
         }
         "add_media_clip" => {
             let track_id = TrackId::from(req_str(&args, "track_id")?);

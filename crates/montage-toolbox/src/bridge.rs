@@ -24,6 +24,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
 pub const REVERSIBLE_TOOLS: &[&str] = &[
     "add_track",
     "set_track_flags",
+    "set_track_ducking",
     "add_media_clip",
     "add_text_clip",
     "add_subtitles",

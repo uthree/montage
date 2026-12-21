@@ -2,7 +2,7 @@
 
 use montage_core::{
     AssetId, AudioParams, CanvasSettings, Character, CharacterId, Clip, ClipId, ColorGrade,
-    FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind, Transform2D,
+    DuckingConfig, FadeEnvelope, MediaAsset, TextOverlay, TrackId, TrackKind, Transform2D,
 };
 
 /// Every mutating operation on a [`montage_core::Project`] goes through an [`EditCommand`]
@@ -41,6 +41,13 @@ pub enum EditCommand {
         hidden: Option<bool>,
         /// Optional new locked state.
         locked: Option<bool>,
+    },
+    /// Configure automatic sidechain ducking on an audio track.
+    SetTrackDucking {
+        /// Target track.
+        track_id: TrackId,
+        /// Ducking configuration (`None` disables ducking).
+        ducking: Option<DuckingConfig>,
     },
     /// Register an imported media asset in the project library.
     ImportAsset {
@@ -193,6 +200,7 @@ impl EditCommand {
             Self::AddTrack { .. } => "Add track",
             Self::RemoveTrack { .. } => "Remove track",
             Self::SetTrackFlags { .. } => "Update track flags",
+            Self::SetTrackDucking { .. } => "Configure track ducking",
             Self::ImportAsset { .. } => "Import media",
             Self::RemoveAsset { .. } => "Remove media",
             Self::AddClip { .. } => "Add clip",

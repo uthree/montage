@@ -491,6 +491,57 @@ impl Clip {
     }
 }
 
+/// Automatic sidechain ducking configuration for an audio track (e.g., BGM ducked by Voice).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DuckingConfig {
+    /// Whether auto-ducking is active on this track.
+    pub enabled: bool,
+    /// Optional trigger track ID; `None` automatically listens to tracks named `"Voice"` or other audio tracks.
+    #[serde(default)]
+    pub source_track_id: Option<TrackId>,
+    /// Sidechain trigger threshold in dBFS (e.g., `-30.0`).
+    #[serde(default = "default_duck_threshold_db")]
+    pub threshold_db: f32,
+    /// Gain reduction in dB when triggered (e.g., `-12.0`).
+    #[serde(default = "default_duck_reduction_db")]
+    pub reduction_db: f32,
+    /// Attack time in milliseconds (e.g., `40.0`).
+    #[serde(default = "default_duck_attack_ms")]
+    pub attack_ms: f32,
+    /// Release time in milliseconds (e.g., `250.0`).
+    #[serde(default = "default_duck_release_ms")]
+    pub release_ms: f32,
+}
+
+impl Default for DuckingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            source_track_id: None,
+            threshold_db: default_duck_threshold_db(),
+            reduction_db: default_duck_reduction_db(),
+            attack_ms: default_duck_attack_ms(),
+            release_ms: default_duck_release_ms(),
+        }
+    }
+}
+
+fn default_duck_threshold_db() -> f32 {
+    -30.0
+}
+
+fn default_duck_reduction_db() -> f32 {
+    -12.0
+}
+
+fn default_duck_attack_ms() -> f32 {
+    40.0
+}
+
+fn default_duck_release_ms() -> f32 {
+    250.0
+}
+
 /// A timeline track containing clips.
 ///
 /// For video tracks, later tracks in `Project::tracks` composite on top of earlier tracks.
@@ -508,6 +559,9 @@ pub struct Track {
     pub hidden: bool,
     /// Whether editing operations on this track are locked.
     pub locked: bool,
+    /// Optional automatic sidechain ducking (typically used on BGM audio tracks).
+    #[serde(default)]
+    pub ducking: Option<DuckingConfig>,
     /// Clips belonging to this track.
     pub clips: Vec<Clip>,
 }
@@ -522,6 +576,7 @@ impl Track {
             muted: false,
             hidden: false,
             locked: false,
+            ducking: None,
             clips: Vec::new(),
         }
     }
