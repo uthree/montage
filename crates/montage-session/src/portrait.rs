@@ -96,7 +96,10 @@ impl PortraitComposer {
                 let mut height = 0u32;
 
                 let entries = std::fs::read_dir(root_dir).map_err(|e| {
-                    SessionError::Media(format!("failed to read YMM folder {}: {e}", root_dir.display()))
+                    SessionError::Media(format!(
+                        "failed to read YMM folder {}: {e}",
+                        root_dir.display()
+                    ))
                 })?;
                 for entry in entries.flatten() {
                     let path = entry.path();
@@ -108,7 +111,12 @@ impl PortraitComposer {
                     if let Ok(sub) = std::fs::read_dir(&path) {
                         for f in sub.flatten() {
                             let fp = f.path();
-                            if fp.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("png")).unwrap_or(false) {
+                            if fp
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|s| s.eq_ignore_ascii_case("png"))
+                                .unwrap_or(false)
+                            {
                                 if width == 0
                                     && let Ok((w, h)) = image::image_dimensions(&fp)
                                 {
@@ -217,7 +225,9 @@ impl PortraitComposer {
     fn load_image(&mut self, path: &Path) -> Result<&RgbaImage, SessionError> {
         if !self.image_cache.contains_key(path) {
             let img = image::open(path)
-                .map_err(|e| SessionError::Media(format!("failed to load {}: {e}", path.display())))?
+                .map_err(|e| {
+                    SessionError::Media(format!("failed to load {}: {e}", path.display()))
+                })?
                 .to_rgba8();
             self.image_cache.insert(path.to_path_buf(), img);
         }
@@ -226,10 +236,12 @@ impl PortraitComposer {
 
     fn load_psd(&mut self, path: &Path) -> Result<&CachedPsd, SessionError> {
         if !self.psd_cache.contains_key(path) {
-            let bytes = std::fs::read(path)
-                .map_err(|e| SessionError::Media(format!("failed to read PSD {}: {e}", path.display())))?;
-            let parsed = Psd::from_bytes(&bytes)
-                .map_err(|e| SessionError::Media(format!("failed to parse PSD {}: {e:?}", path.display())))?;
+            let bytes = std::fs::read(path).map_err(|e| {
+                SessionError::Media(format!("failed to read PSD {}: {e}", path.display()))
+            })?;
+            let parsed = Psd::from_bytes(&bytes).map_err(|e| {
+                SessionError::Media(format!("failed to parse PSD {}: {e:?}", path.display()))
+            })?;
 
             let width = parsed.width();
             let height = parsed.height();
@@ -335,7 +347,16 @@ impl PortraitComposer {
 
         for p in selected_paths {
             let img = self.load_image(&p)?.clone();
-            alpha_blit(&mut canvas, width, height, img.as_raw(), 0, 0, img.width(), img.height());
+            alpha_blit(
+                &mut canvas,
+                width,
+                height,
+                img.as_raw(),
+                0,
+                0,
+                img.width(),
+                img.height(),
+            );
         }
 
         Ok(PortraitFrame {
@@ -400,7 +421,9 @@ impl PortraitComposer {
 
         let mut canvas = vec![0u8; (width as usize) * (height as usize) * 4];
         for (idx, layer) in psd.layers.iter().enumerate() {
-            let forced_on = enable_layers.iter().any(|e| layer.name.contains(e.as_str()));
+            let forced_on = enable_layers
+                .iter()
+                .any(|e| layer.name.contains(e.as_str()));
             let visible = if layer.always_on || forced_on {
                 true
             } else if let Some(&chosen) = group_selected.get(&layer.group_path) {

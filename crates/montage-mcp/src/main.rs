@@ -79,11 +79,7 @@ impl ServerHandler for MontageMcp {
         let tools = all_tools()
             .into_iter()
             .map(|def| {
-                let schema = def
-                    .input_schema
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
+                let schema = def.input_schema.as_object().cloned().unwrap_or_default();
                 Tool::new(def.name, def.description, schema).annotate(Self::annotations(&def))
             })
             .collect();
@@ -231,7 +227,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == flag)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }

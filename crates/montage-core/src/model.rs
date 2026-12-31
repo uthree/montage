@@ -16,7 +16,9 @@ pub const PROJECT_SCHEMA_VERSION: u32 = 1;
 macro_rules! define_id {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+        #[derive(
+            Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+        )]
         #[serde(transparent)]
         pub struct $name(pub String);
 
@@ -61,9 +63,15 @@ macro_rules! define_id {
 define_id!(AssetId, "Unique identifier for an imported media asset.");
 define_id!(TrackId, "Unique identifier for a timeline track.");
 define_id!(ClipId, "Unique identifier for a clip placed on a track.");
-define_id!(GroupId, "Unique identifier linking multiple clips so they move and delete together.");
+define_id!(
+    GroupId,
+    "Unique identifier linking multiple clips so they move and delete together."
+);
 define_id!(MarkerId, "Unique identifier for a named timeline marker.");
-define_id!(CharacterId, "Unique identifier for a YMM-style voice/subtitle character.");
+define_id!(
+    CharacterId,
+    "Unique identifier for a YMM-style voice/subtitle character."
+);
 
 /// Media category of an imported asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1245,7 +1253,11 @@ mod tests {
         assert!((op0 - 0.0).abs() < 1e-4);
 
         let (t5, op5) = clip.evaluate_visual(15, 1920.0, 1080.0);
-        assert!(t5.y < 0.0, "bounce_in should hop upward at peak, got {}", t5.y);
+        assert!(
+            t5.y < 0.0,
+            "bounce_in should hop upward at peak, got {}",
+            t5.y
+        );
         assert!((op5 - 0.5).abs() < 1e-4);
 
         let (t30, op30) = clip.evaluate_visual(40, 1920.0, 1080.0);

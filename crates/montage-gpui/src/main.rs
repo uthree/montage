@@ -105,7 +105,9 @@ mod tests {
             .expect("app icon should exist");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(
-            MontageAssets.list("app/").expect("asset list should succeed"),
+            MontageAssets
+                .list("app/")
+                .expect("asset list should succeed"),
             vec![SharedString::from(APP_ICON)]
         );
     }

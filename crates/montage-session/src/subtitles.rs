@@ -53,9 +53,10 @@ pub fn parse_srt_or_vtt(raw: &str) -> Vec<SubtitleCue> {
         };
         // Strip optional WebVTT cue settings after the end timestamp.
         let end_token = end_raw.split_whitespace().next().unwrap_or("");
-        let (Some(start_secs), Some(end_secs)) =
-            (parse_timestamp(start_raw.trim()), parse_timestamp(end_token))
-        else {
+        let (Some(start_secs), Some(end_secs)) = (
+            parse_timestamp(start_raw.trim()),
+            parse_timestamp(end_token),
+        ) else {
             continue;
         };
         if end_secs <= start_secs {
@@ -97,7 +98,10 @@ fn parse_timestamp(s: &str) -> Option<f64> {
 /// Reads and parses a `.srt` or `.vtt` file from disk.
 pub fn load_subtitle_file(path: &Path) -> Result<Vec<SubtitleCue>, SessionError> {
     let raw = std::fs::read_to_string(path).map_err(|e| {
-        SessionError::Media(format!("failed to read subtitle file {}: {e}", path.display()))
+        SessionError::Media(format!(
+            "failed to read subtitle file {}: {e}",
+            path.display()
+        ))
     })?;
     Ok(parse_srt_or_vtt(&raw))
 }
@@ -142,10 +146,7 @@ pub fn transcribe_media_with_whisper(
         )
     })?;
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "montage-whisper-{}",
-        uuid_stamp()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("montage-whisper-{}", uuid_stamp()));
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| SessionError::Media(format!("failed to create temp dir: {e}")))?;
 
@@ -277,8 +278,8 @@ pub fn place_subtitle_cues(
     let mut ids = Vec::with_capacity(cues.len());
     for cue in cues {
         let start_frame = secs_to_frames((cue.start_secs + time_offset_secs).max(0.0), fps);
-        let end_frame = secs_to_frames((cue.end_secs + time_offset_secs).max(0.0), fps)
-            .max(start_frame + 1);
+        let end_frame =
+            secs_to_frames((cue.end_secs + time_offset_secs).max(0.0), fps).max(start_frame + 1);
         let preview: String = cue.text.chars().take(18).collect();
         let cid = ClipId::new();
         ids.push(cid.clone());

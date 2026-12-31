@@ -181,12 +181,13 @@ impl TtsBackend for VoicevoxClient {
             .append_pair("text", text)
             .append_pair("speaker", &speaker_id.to_string());
 
-        let mut query_resp = ureq::post(query_url.as_str())
-            .send_empty()
-            .map_err(|e| TtsError::Http {
-                url: query_url.to_string(),
-                message: e.to_string(),
-            })?;
+        let mut query_resp =
+            ureq::post(query_url.as_str())
+                .send_empty()
+                .map_err(|e| TtsError::Http {
+                    url: query_url.to_string(),
+                    message: e.to_string(),
+                })?;
 
         let mut audio_query: Value = query_resp
             .body_mut()
@@ -194,8 +195,14 @@ impl TtsBackend for VoicevoxClient {
             .map_err(|e| TtsError::Protocol(e.to_string()))?;
 
         if let Some(obj) = audio_query.as_object_mut() {
-            obj.insert("speedScale".into(), Value::from(f64::from(params.speed_scale)));
-            obj.insert("pitchScale".into(), Value::from(f64::from(params.pitch_scale)));
+            obj.insert(
+                "speedScale".into(),
+                Value::from(f64::from(params.speed_scale)),
+            );
+            obj.insert(
+                "pitchScale".into(),
+                Value::from(f64::from(params.pitch_scale)),
+            );
             obj.insert(
                 "intonationScale".into(),
                 Value::from(f64::from(params.intonation_scale)),
@@ -293,8 +300,8 @@ pub fn extract_lip_sync_from_query(query: &Value) -> Vec<MoraTiming> {
 
 /// Parses a WAV buffer to determine its exact duration, sample rate, and channel count.
 pub fn measure_wav(wav_bytes: Vec<u8>) -> Result<SynthesizedSpeech, TtsError> {
-    let reader = hound::WavReader::new(Cursor::new(&wav_bytes))
-        .map_err(|e| TtsError::Wav(e.to_string()))?;
+    let reader =
+        hound::WavReader::new(Cursor::new(&wav_bytes)).map_err(|e| TtsError::Wav(e.to_string()))?;
     let spec = reader.spec();
     let channels = spec.channels.max(1);
     let sample_rate = spec.sample_rate.max(1);

@@ -58,7 +58,9 @@ pub struct DialoguePlacement {
 }
 
 /// Queries the project's configured VOICEVOX Engine for version and available speakers.
-pub fn list_voicevox_speakers(project_url: &str) -> Result<(String, Vec<TtsSpeaker>), SessionError> {
+pub fn list_voicevox_speakers(
+    project_url: &str,
+) -> Result<(String, Vec<TtsSpeaker>), SessionError> {
     let client = VoicevoxClient::new(project_url);
     let version = client
         .version()
@@ -294,8 +296,8 @@ pub fn synthesize_and_place_dialogue(
             },
             color: ColorGrade::default(),
             video_fade: FadeEnvelope::default(),
-        effects: montage_core::ClipEffects::default(),
-        animation: montage_core::ClipAnimation::default(),
+            effects: montage_core::ClipEffects::default(),
+            animation: montage_core::ClipAnimation::default(),
             transition_in: None,
             speed: 1.0,
             group_id,
