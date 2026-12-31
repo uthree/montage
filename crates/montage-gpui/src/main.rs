@@ -1,6 +1,7 @@
 //! GPUI + Atelier desktop frontend for Montage.
 
 mod app;
+mod app_menu;
 mod export_dialog;
 mod keymap;
 mod palette;
@@ -10,8 +11,8 @@ use std::borrow::Cow;
 
 use atelier::{Appearance, Assets, Direction, Theme, custom_frame, set_window_background};
 use gpui::{
-    AppContext, Application, AssetSource, Bounds, SharedString, Size, WindowBounds, WindowOptions,
-    px,
+    AppContext, Application, AssetSource, Bounds, SharedString, Size, TitlebarOptions,
+    WindowBounds, WindowOptions, px,
 };
 use montage_session::{AppSettings, ThemeAppearance, VoicevoxSupervisor};
 
@@ -62,6 +63,10 @@ fn main() {
 
             let bounds = Bounds::centered(None, Size::new(px(1400.), px(900.)), cx);
             let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Montage".into()),
+                    ..Default::default()
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: background,
                 ..Default::default()

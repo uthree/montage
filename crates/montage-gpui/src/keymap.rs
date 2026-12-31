@@ -429,6 +429,15 @@ impl Keymap {
             .collect()
     }
 
+    /// Returns the primary display shortcut for `command`, or an empty string when unbound.
+    pub fn primary_display(&self, command: CommandId) -> String {
+        BINDABLE_COMMANDS
+            .iter()
+            .find(|entry| entry.command == command)
+            .and_then(|entry| self.displays(entry).into_iter().next())
+            .unwrap_or_default()
+    }
+
     /// Returns `true` if `command` differs from its shipped default.
     pub fn is_overridden(&self, command: &BindableCommand) -> bool {
         self.overrides.contains_key(command.id)

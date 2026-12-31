@@ -3,13 +3,19 @@ _language = { variant = "English", endonym = "English" }
 app_name = "Montage"
 
 [menu]
+application_menu = "Menu"
 file = "File"
+edit = "Edit"
+view = "View"
 new_project = "New Project"
 open_project = "Open Project"
 save = "Save"
 save_as = "Save As"
 import_media = "Import Media"
+import_srt = "Import Subtitles (SRT)"
 export_video = "Export Video"
+settings = "Settings..."
+toggle_theme = "Toggle Dark / Light Theme"
 undo = "Undo"
 redo = "Redo"
 
