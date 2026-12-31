@@ -2,6 +2,8 @@
 
 mod app;
 mod export_dialog;
+mod keymap;
+mod settings_window;
 
 use std::borrow::Cow;
 
@@ -10,8 +12,10 @@ use gpui::{
     AppContext, Application, AssetSource, Bounds, SharedString, Size, WindowBounds, WindowOptions,
     px,
 };
+use montage_session::{AppSettings, ThemeAppearance, VoicevoxSupervisor};
 
 use crate::app::MontageApp;
+use crate::settings_window::SettingsTab;
 
 /// Asset path for Montage's title-bar mark (Atelier Crystal Halo Orbit, `Mo` / `blue`).
 pub(crate) const APP_ICON: &str = "app/title-bar.png";
@@ -41,10 +45,17 @@ impl AssetSource for MontageAssets {
 fn main() {
     env_logger::init();
 
+    let open_settings_tab = parse_initial_settings_tab();
+
     Application::new()
         .with_assets(Assets::with_fallback(MontageAssets))
-        .run(|cx| {
-            let theme = Theme::new(Direction::Glass, Appearance::Dark);
+        .run(move |cx| {
+            let settings = AppSettings::load();
+            let appearance = match settings.appearance {
+                ThemeAppearance::Dark => Appearance::Dark,
+                ThemeAppearance::Light => Appearance::Light,
+            };
+            let theme = Theme::new(Direction::Glass, appearance);
             let background = theme.window_background();
             atelier::init(cx, theme);
 
@@ -56,11 +67,30 @@ fn main() {
             };
 
             let options = custom_frame(options, atelier::ActiveTheme::theme(cx));
-            let _ = cx.open_window(options, |window, cx| {
+            let main_handle = cx.open_window(options, |window, cx| {
                 set_window_background(window, atelier::ActiveTheme::theme(cx));
-                cx.new(|cx| MontageApp::new(window, cx))
+                cx.new(|cx| MontageApp::new(settings, window, cx))
             });
+
+            if let (Some(tab), Ok(handle)) = (open_settings_tab, main_handle) {
+                let _ = handle.update(cx, |app, _window, cx| {
+                    app.open_settings(tab, cx);
+                });
+            }
         });
+
+    VoicevoxSupervisor::global().shutdown();
+}
+
+fn parse_initial_settings_tab() -> Option<SettingsTab> {
+    let val = std::env::var("MONTAGE_OPEN_SETTINGS").ok()?;
+    match val.trim().to_lowercase().as_str() {
+        "1" | "true" | "general" => Some(SettingsTab::General),
+        "voice" | "tts" | "voicevox" => Some(SettingsTab::Voice),
+        "agent" | "mcp" => Some(SettingsTab::Agent),
+        "keys" | "keymap" | "shortcuts" => Some(SettingsTab::Keys),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

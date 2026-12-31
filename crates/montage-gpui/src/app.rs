@@ -15,19 +15,20 @@ use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ContextMenu, ControlSize,
     Direction, EmptyState, IconName, IconSource, Label, ListItem, LiveIndicator, MenuItem,
     ProgressBar, Readout, SectionHeader, Segment, SegmentedControl, Slider, StatusBar, TextColor,
-    TextInput, TextInputEvent, TextSize, Theme, TitleBar, Tone, WindowFrame,
+    TextInput, TextInputEvent, TextSize, Theme, TitleBar, Tone, WindowFrame, custom_frame,
+    set_window_background,
 };
 use atelier_bridge::{
-    BridgeErrorCode, CliPaths, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
-    LoopbackServerConfig, PresenceTracker, ReasoningEffort, find_mcp_binary, open_url,
+    BridgeErrorCode, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
+    LoopbackServerConfig, PresenceTracker, find_mcp_binary, open_url,
     prepare_interactive_launch, spawn_t3_code_thread,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    AppContext, Bounds, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, canvas, div, img, px,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement,
+    Styled, StyledImage, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
@@ -37,7 +38,8 @@ use montage_core::{
 use montage_i18n::{Key, Language, messages, t};
 use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command};
 use montage_session::{
-    AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine, Session,
+    AppSettings, AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine,
+    Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor,
     list_voicevox_speakers, synthesize_and_place_dialogue,
 };
 use montage_toolbox::{
@@ -49,6 +51,8 @@ use smallvec::smallvec;
 use crate::export_dialog::{
     ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
 };
+use crate::keymap::{CommandId, Keymap};
+use crate::settings_window::{SettingsTab, SettingsWindow};
 
 const PREVIEW_WIDTH: u32 = 640;
 const PREVIEW_HEIGHT: u32 = 360;
@@ -125,6 +129,9 @@ pub struct MontageApp {
     audio_playback: Option<AudioPlayback>,
     export_dialog: ExportDialogState,
     export_job: Option<ExportJob>,
+    settings: AppSettings,
+    keymap: Keymap,
+    settings_window: Option<WindowHandle<SettingsWindow>>,
     language: Language,
     appearance: Appearance,
     playing: bool,
@@ -156,10 +163,21 @@ pub struct MontageApp {
 
 impl MontageApp {
     /// Initializes the Montage workspace, starts the loopback MCP live bridge, and schedules background polling.
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let language = Language::from_system();
+    pub fn new(settings: AppSettings, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let language = settings.language.unwrap_or_else(Language::from_system);
+        let appearance = match settings.appearance {
+            ThemeAppearance::Dark => Appearance::Dark,
+            ThemeAppearance::Light => Appearance::Light,
+        };
+        let keymap = Keymap::from_overrides(&settings.keymap);
         let mut session = Session::new("Untitled");
-        let mut renderer = RenderEngine::new(None);
+        let voice_url = settings.voice.effective_url();
+        if session.project().voicevox_url != voice_url {
+            let _ = session.apply(EditCommand::SetVoicevoxUrl {
+                url: voice_url.clone(),
+            });
+        }
+        let mut renderer = RenderEngine::new(settings.ffmpeg_path.as_deref());
 
         // Seed a starter title overlay so the preview is immediately alive on first launch.
         if let Some(v1) = session.project().tracks.first().map(|t| t.id.clone()) {
@@ -274,8 +292,11 @@ impl MontageApp {
             audio_playback: AudioPlayback::new().ok(),
             export_dialog,
             export_job: None,
+            settings,
+            keymap,
+            settings_window: None,
             language,
-            appearance: Appearance::Dark,
+            appearance,
             playing: false,
             preview_image,
             preview_frame_cached: Some(initial_frame),
@@ -294,7 +315,7 @@ impl MontageApp {
             dialogue_input,
             _dialogue_sub,
             selected_character_idx: 0,
-            voicevox_status: "VOICEVOX: http://127.0.0.1:50021".into(),
+            voicevox_status: format!("VOICEVOX: {voice_url}"),
             terminal_view: None,
             terminal_error: None,
             bridge,
@@ -426,7 +447,85 @@ impl MontageApp {
             Appearance::Dark => Appearance::Light,
             Appearance::Light => Appearance::Dark,
         };
+        self.settings.appearance = match self.appearance {
+            Appearance::Dark => ThemeAppearance::Dark,
+            Appearance::Light => ThemeAppearance::Light,
+        };
         Theme::new(Direction::Glass, self.appearance).install(cx);
+        let _ = self.settings.save();
+        if let Some(handle) = self.settings_window {
+            let snapshot = self.settings.clone();
+            let _ = handle.update(cx, |win, _window, cx| {
+                win.sync_from_app(snapshot, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Opens (or activates) the dedicated Settings window on `tab`.
+    pub fn open_settings(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window {
+            let res = handle.update(cx, |win, window, cx| {
+                win.show_tab(tab, window, cx);
+            });
+            if res.is_ok() {
+                return;
+            }
+            self.settings_window = None;
+        }
+
+        let app_weak = cx.entity().downgrade();
+        let settings = self.settings.clone();
+        let bounds = Bounds::centered(None, Size::new(px(880.), px(640.)), cx);
+        let theme = cx.theme().clone();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_background: theme.window_background(),
+            ..Default::default()
+        };
+        let options = custom_frame(options, &theme);
+
+        if let Ok(handle) = cx.open_window(options, |window, cx| {
+            set_window_background(window, cx.theme());
+            cx.new(|cx| SettingsWindow::new(app_weak, settings, tab, cx))
+        }) {
+            self.settings_window = Some(handle);
+        }
+    }
+
+    /// Applies updated preferences from the Settings window and persists them to disk.
+    pub fn apply_settings(&mut self, settings: AppSettings, cx: &mut Context<Self>) {
+        let ffmpeg_changed = self.settings.ffmpeg_path != settings.ffmpeg_path;
+        let voice_url = settings.voice.effective_url();
+
+        self.settings = settings.clone();
+        self.keymap = Keymap::from_overrides(&settings.keymap);
+        self.language = settings.language.unwrap_or_else(Language::from_system);
+
+        let next_appearance = match settings.appearance {
+            ThemeAppearance::Dark => Appearance::Dark,
+            ThemeAppearance::Light => Appearance::Light,
+        };
+        if self.appearance != next_appearance {
+            self.appearance = next_appearance;
+            Theme::new(Direction::Glass, self.appearance).install(cx);
+        }
+
+        if ffmpeg_changed {
+            self.renderer
+                .set_ffmpeg_override(settings.ffmpeg_path.as_deref());
+        }
+
+        if self.session.project().voicevox_url != voice_url {
+            let _ = self.session.apply(EditCommand::SetVoicevoxUrl {
+                url: voice_url.clone(),
+            });
+            self.voicevox_status = format!("VOICEVOX: {voice_url}");
+        }
+
+        if let Err(err) = self.settings.save() {
+            self.status_message = format!("Failed to save settings: {err}");
+        }
         cx.notify();
     }
 
@@ -1179,6 +1278,14 @@ impl MontageApp {
         else {
             return;
         };
+        if self.settings.voice.start_when_needed {
+            let url = self.settings.voice.effective_url();
+            let exec = self.settings.voice.engine_executable.as_deref();
+            let sup = VoicevoxSupervisor::global();
+            if let Ok(Some(_)) = sup.start(&url, exec) {
+                let _ = sup.wait_until_ready(&url, VOICEVOX_START_TIMEOUT);
+            }
+        }
         match synthesize_and_place_dialogue(
             &mut self.session,
             &mut self.renderer,
@@ -1235,14 +1342,18 @@ impl MontageApp {
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let prompt = format!(
-            "Connect to the live Montage video editor via the `montage-live` MCP server and inspect the active project \"{}\".",
-            self.session.project().name
-        );
+        let prompt = if self.settings.agent.custom_prompt.trim().is_empty() {
+            format!(
+                "Connect to the live Montage video editor via the `montage-live` MCP server and inspect the active project \"{}\".",
+                self.session.project().name
+            )
+        } else {
+            self.settings.agent.custom_prompt.trim().to_string()
+        };
 
         let launch_dir = std::env::temp_dir().join("montage-agent-launch");
         let _ = std::fs::create_dir_all(&launch_dir);
-        let cli_paths = CliPaths::default();
+        let cli_paths = self.settings.agent.cli_paths.clone();
         let window_title = self.session.project().name.clone();
 
         let prepared = prepare_interactive_launch(
@@ -1257,7 +1368,7 @@ impl MontageApp {
                 server_spec: &spec,
                 safety_catalog: catalog,
                 cli_paths: &cli_paths,
-                effort: ReasoningEffort::Medium,
+                effort: self.settings.agent.reasoning_effort,
             },
         );
 
@@ -1649,59 +1760,80 @@ impl MontageApp {
     }
 
     fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
         if self.export_dialog.open {
-            if key == "escape" {
+            if event.keystroke.key.as_str() == "escape" {
                 self.close_export_dialog(cx);
             }
             return;
         }
-        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
-        let shift = event.keystroke.modifiers.shift;
-
-        if ctrl {
-            match key {
-                "z" if shift => {
-                    if let Some(lbl) = self.session.redo() {
-                        self.refresh_preview(true);
-                        self.status_message = format!("Redid: {lbl}");
-                        cx.notify();
-                    }
-                }
-                "z" => {
-                    if let Some(lbl) = self.session.undo() {
-                        self.refresh_preview(true);
-                        self.status_message = format!("Undid: {lbl}");
-                        cx.notify();
-                    }
-                }
-                "y" => {
-                    if let Some(lbl) = self.session.redo() {
-                        self.refresh_preview(true);
-                        self.status_message = format!("Redid: {lbl}");
-                        cx.notify();
-                    }
-                }
-                "c" => {
-                    if let Some(cid) = self.session.selected_clip_id().cloned() {
-                        self.action_copy_clip(&cid, cx);
-                    }
-                }
-                "v" => {
-                    self.action_paste_at_playhead(cx);
-                }
-                _ => {}
-            }
+        let Some(command) = self.keymap.match_command(&event.keystroke) else {
             return;
-        }
+        };
 
-        match key {
-            "space" => {
+        match command {
+            CommandId::NewProject => self.action_new_project(cx),
+            CommandId::OpenProject => self.action_open_project(cx),
+            CommandId::SaveProject => self.action_save_project(cx),
+            CommandId::ExportVideo => self.action_export_video(cx),
+            CommandId::OpenSettings => self.open_settings(SettingsTab::General, cx),
+            CommandId::Undo => {
+                if let Some(lbl) = self.session.undo() {
+                    self.refresh_preview(true);
+                    self.status_message = format!("Undid: {lbl}");
+                    cx.notify();
+                }
+            }
+            CommandId::Redo => {
+                if let Some(lbl) = self.session.redo() {
+                    self.refresh_preview(true);
+                    self.status_message = format!("Redid: {lbl}");
+                    cx.notify();
+                }
+            }
+            CommandId::CopyClip => {
+                if let Some(cid) = self.session.selected_clip_id().cloned() {
+                    self.action_copy_clip(&cid, cx);
+                }
+            }
+            CommandId::PasteClip => {
+                self.action_paste_at_playhead(cx);
+            }
+            CommandId::DeleteClip => {
+                self.action_delete_selected(cx);
+            }
+            CommandId::PlayPause => {
                 let next = !self.playing;
                 self.set_playing(next);
                 cx.notify();
             }
-            "s" => {
+            CommandId::StepBack => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_sub(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandId::StepForward => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_add(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandId::JumpStart => {
+                self.set_playing(false);
+                self.session.seek(0);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandId::JumpEnd => {
+                self.set_playing(false);
+                let end = self.session.project().duration_frames().saturating_sub(1);
+                self.session.seek(end);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandId::SplitClip => {
                 if let Some(cid) = self.session.selected_clip_id().cloned() {
                     let at = self.session.playhead_frame();
                     if self
@@ -1718,10 +1850,7 @@ impl MontageApp {
                     }
                 }
             }
-            "delete" | "backspace" => {
-                self.action_delete_selected(cx);
-            }
-            "m" => {
+            CommandId::AddMarker => {
                 let frame = self.session.playhead_frame();
                 let count = self.session.project().markers.len() + 1;
                 if self
@@ -1737,21 +1866,17 @@ impl MontageApp {
                     cx.notify();
                 }
             }
-            "left" => {
-                self.set_playing(false);
-                let f = self.session.playhead_frame().saturating_sub(1);
-                self.session.seek(f);
-                self.refresh_preview(false);
+            CommandId::ZoomIn => {
+                self.timeline_axis.zoom_by(1.25, px(0.));
                 cx.notify();
             }
-            "right" => {
-                self.set_playing(false);
-                let f = self.session.playhead_frame().saturating_add(1);
-                self.session.seek(f);
-                self.refresh_preview(false);
+            CommandId::ZoomOut => {
+                self.timeline_axis.zoom_by(0.8, px(0.));
                 cx.notify();
             }
-            _ => {}
+            CommandId::ToggleTheme => {
+                self.toggle_appearance(cx);
+            }
         }
     }
 
@@ -1866,6 +1991,15 @@ impl Render for MontageApp {
                             } else {
                                 Tone::Neutral
                             }),
+                    )
+                    .child(
+                        Button::new("btn-settings", self.tr(Key::SettingsTitle))
+                            .icon(IconName::Settings)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(SettingsTab::General, cx);
+                            })),
                     )
                     .child(
                         Button::new("btn-theme", "Theme")
@@ -3145,6 +3279,14 @@ impl MontageApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .on_click(cx.listener(|this, _, _, cx| this.action_check_voicevox(cx))),
+                    )
+                    .child(
+                        Button::icon_only("btn-vv-settings", IconName::Settings)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(SettingsTab::Voice, cx);
+                            })),
                     ),
             )
             .child(SectionHeader::new("Character"))
@@ -3275,7 +3417,22 @@ impl MontageApp {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(SectionHeader::new(self.tr(Key::AgentOpenExternal)))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(SectionHeader::new(self.tr(Key::AgentOpenExternal)))
+                    .child(
+                        Button::icon_only("btn-agent-settings", IconName::Settings)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings(SettingsTab::Agent, cx);
+                            })),
+                    ),
+            )
             .child(desktop_btns)
             .child(SectionHeader::new(self.tr(Key::AgentEmbeddedTerminal)))
             .child(cli_btns)
