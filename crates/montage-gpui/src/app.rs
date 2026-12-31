@@ -48,6 +48,10 @@ use montage_toolbox::{
 };
 use smallvec::smallvec;
 
+use crate::app_menu::{
+    AppMenuAction, AppMenuState, MenuRow, MenuSection, MenuTitleBounds, OpenAppMenu,
+    build_sections, render_app_menu, render_titlebar_menus, stepped_row, stepped_section,
+};
 use crate::export_dialog::{
     ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
 };
@@ -58,7 +62,7 @@ const PREVIEW_WIDTH: u32 = 640;
 const PREVIEW_HEIGHT: u32 = 360;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RightTab {
+pub(crate) enum RightTab {
     Inspector,
     Dialogue,
     Agent,
@@ -141,6 +145,8 @@ pub struct MontageApp {
     ruler_origin_x: Rc<Cell<Pixels>>,
     preview_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     drag: Option<TimelineDrag>,
+    app_menu: Option<OpenAppMenu>,
+    menu_title_bounds: MenuTitleBounds,
     clip_context_menu: Option<ClipContextMenuState>,
     context_menu_nonce: u64,
     clipboard_clip: Option<(TrackId, Clip)>,
@@ -304,6 +310,8 @@ impl MontageApp {
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
             preview_bounds: Rc::new(Cell::new(gpui::Bounds::default())),
             drag: None,
+            app_menu: None,
+            menu_title_bounds: MenuTitleBounds::default(),
             clip_context_menu: None,
             context_menu_nonce: 0,
             clipboard_clip: None,
@@ -531,12 +539,209 @@ impl MontageApp {
 
     fn action_new_project(&mut self, cx: &mut Context<Self>) {
         self.set_playing(false);
+        self.app_menu = None;
         self.clip_context_menu = None;
         self.renderer.clear_caches();
         self.session = Session::new("Untitled");
         self.refresh_preview(true);
         self.status_message = "Created new project".into();
         cx.notify();
+    }
+
+    fn action_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(lbl) = self.session.undo() {
+            self.refresh_preview(true);
+            self.status_message = format!("Undid: {lbl}");
+            cx.notify();
+        }
+    }
+
+    fn action_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(lbl) = self.session.redo() {
+            self.refresh_preview(true);
+            self.status_message = format!("Redid: {lbl}");
+            cx.notify();
+        }
+    }
+
+    fn action_add_marker(&mut self, cx: &mut Context<Self>) {
+        let frame = self.session.playhead_frame();
+        let count = self.session.project().markers.len() + 1;
+        if self
+            .session
+            .apply(EditCommand::AddMarker {
+                frame,
+                label: format!("M{count}"),
+                color: [1.0, 0.78, 0.2, 1.0],
+            })
+            .is_ok()
+        {
+            self.status_message = format!("Added marker M{count} at frame {frame}");
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn app_menu_state(&self) -> Option<OpenAppMenu> {
+        self.app_menu
+    }
+
+    pub(crate) fn menu_title_bounds(&self) -> MenuTitleBounds {
+        self.menu_title_bounds.clone()
+    }
+
+    pub(crate) fn app_menu_sections(&self) -> Vec<MenuSection> {
+        build_sections(
+            self.language,
+            &self.keymap,
+            AppMenuState {
+                can_undo: self.session.can_undo(),
+                can_redo: self.session.can_redo(),
+                has_selection: self.session.selected_clip_id().is_some(),
+                has_clipboard: self.clipboard_clip.is_some(),
+                is_exporting: self.is_exporting(),
+                right_tab: self.right_tab,
+            },
+        )
+    }
+
+    fn toggle_app_menu(&mut self, cx: &mut Context<Self>) {
+        if self.app_menu.is_some_and(|open| !open.from_titlebar) {
+            self.app_menu = None;
+        } else {
+            self.clip_context_menu = None;
+            self.app_menu = Some(OpenAppMenu::hamburger());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_titlebar_menu(&mut self, section: usize, cx: &mut Context<Self>) {
+        if self
+            .app_menu
+            .is_some_and(|open| open.from_titlebar && open.section == section)
+        {
+            self.app_menu = None;
+        } else {
+            self.clip_context_menu = None;
+            self.app_menu = Some(OpenAppMenu::titlebar(section));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn hover_titlebar_menu(&mut self, section: usize, cx: &mut Context<Self>) {
+        if let Some(open) = self.app_menu
+            && (!open.from_titlebar || open.section != section)
+        {
+            self.app_menu = Some(OpenAppMenu::titlebar(section));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_app_menu(&mut self, cx: &mut Context<Self>) {
+        if self.app_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_app_menu_section(&mut self, section: usize, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.app_menu
+            && open.section != section
+        {
+            open.section = section;
+            open.highlighted = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_app_menu_highlight(
+        &mut self,
+        section: usize,
+        highlighted: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &mut self.app_menu
+            && open.section == section
+            && open.highlighted != highlighted
+        {
+            open.highlighted = highlighted;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn execute_app_menu_action(&mut self, action: AppMenuAction, cx: &mut Context<Self>) {
+        self.app_menu = None;
+        match action {
+            AppMenuAction::NewProject => self.action_new_project(cx),
+            AppMenuAction::OpenProject => self.action_open_project(cx),
+            AppMenuAction::SaveProject => self.action_save_project(cx),
+            AppMenuAction::ImportMedia => self.action_import_media(cx),
+            AppMenuAction::ImportSrt => self.action_import_srt(cx),
+            AppMenuAction::ExportVideo => self.action_export_video(cx),
+            AppMenuAction::OpenSettings => self.open_settings(SettingsTab::General, cx),
+            AppMenuAction::Undo => self.action_undo(cx),
+            AppMenuAction::Redo => self.action_redo(cx),
+            AppMenuAction::CopyClip => {
+                if let Some(cid) = self.session.selected_clip_id().cloned() {
+                    self.action_copy_clip(&cid, cx);
+                }
+            }
+            AppMenuAction::PasteClip => self.action_paste_at_playhead(cx),
+            AppMenuAction::DeleteClip => self.action_delete_selected(cx),
+            AppMenuAction::SplitClip => self.action_split_selected(cx),
+            AppMenuAction::AddMarker => self.action_add_marker(cx),
+            AppMenuAction::ZoomIn => {
+                self.timeline_axis.zoom_by(1.25, px(0.));
+                cx.notify();
+            }
+            AppMenuAction::ZoomOut => {
+                self.timeline_axis.zoom_by(0.8, px(0.));
+                cx.notify();
+            }
+            AppMenuAction::PlayPause => {
+                let next = !self.playing;
+                self.set_playing(next);
+                cx.notify();
+            }
+            AppMenuAction::StepBack => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_sub(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::StepForward => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_add(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::JumpStart => {
+                self.set_playing(false);
+                self.session.seek(0);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::JumpEnd => {
+                self.set_playing(false);
+                let end = self.session.project().duration_frames().saturating_sub(1);
+                self.session.seek(end);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::ToggleTheme => self.toggle_appearance(cx),
+            AppMenuAction::ShowInspector => {
+                self.right_tab = RightTab::Inspector;
+                cx.notify();
+            }
+            AppMenuAction::ShowDialogue => {
+                self.right_tab = RightTab::Dialogue;
+                cx.notify();
+            }
+            AppMenuAction::ShowAgent => {
+                self.right_tab = RightTab::Agent;
+                cx.notify();
+            }
+        }
     }
 
     /// Opens a native file dialog asynchronously outside GPUI's event-handler borrow.
@@ -743,6 +948,7 @@ impl MontageApp {
         if self.export_job.is_some() {
             return;
         }
+        self.app_menu = None;
         self.export_dialog.ffmpeg_available = self.renderer.ffmpeg_paths().is_some();
         self.export_dialog.available_encoders = self.renderer.available_all_encoders();
         self.export_dialog.open = true;
@@ -1126,6 +1332,7 @@ impl MontageApp {
     ) {
         self.session.select_clip(Some(clip_id.clone()));
         self.drag = None;
+        self.app_menu = None;
         self.context_menu_nonce = self.context_menu_nonce.wrapping_add(1);
         self.clip_context_menu = Some(ClipContextMenuState {
             nonce: self.context_menu_nonce,
@@ -1766,6 +1973,49 @@ impl MontageApp {
             }
             return;
         }
+        if let Some(open) = self.app_menu {
+            let sections = self.app_menu_sections();
+            match event.keystroke.key.as_str() {
+                "escape" => self.close_app_menu(cx),
+                "left" => {
+                    let next = stepped_section(sections.len(), open.section, -1);
+                    self.select_app_menu_section(next, cx);
+                }
+                "right" => {
+                    let next = stepped_section(sections.len(), open.section, 1);
+                    self.select_app_menu_section(next, cx);
+                }
+                "up" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let next = stepped_row(&section.rows, open.highlighted, -1);
+                        self.set_app_menu_highlight(open.section, next, cx);
+                    }
+                }
+                "down" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let next = stepped_row(&section.rows, open.highlighted, 1);
+                        self.set_app_menu_highlight(open.section, next, cx);
+                    }
+                }
+                "enter" | "space" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let target = open
+                            .highlighted
+                            .or_else(|| stepped_row(&section.rows, None, 1));
+                        if let Some(MenuRow::Command {
+                            action,
+                            enabled: true,
+                            ..
+                        }) = target.and_then(|idx| section.rows.get(idx))
+                        {
+                            self.execute_app_menu_action(*action, cx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(command) = self.keymap.match_command(&event.keystroke) else {
             return;
         };
@@ -1776,20 +2026,8 @@ impl MontageApp {
             CommandId::SaveProject => self.action_save_project(cx),
             CommandId::ExportVideo => self.action_export_video(cx),
             CommandId::OpenSettings => self.open_settings(SettingsTab::General, cx),
-            CommandId::Undo => {
-                if let Some(lbl) = self.session.undo() {
-                    self.refresh_preview(true);
-                    self.status_message = format!("Undid: {lbl}");
-                    cx.notify();
-                }
-            }
-            CommandId::Redo => {
-                if let Some(lbl) = self.session.redo() {
-                    self.refresh_preview(true);
-                    self.status_message = format!("Redid: {lbl}");
-                    cx.notify();
-                }
-            }
+            CommandId::Undo => self.action_undo(cx),
+            CommandId::Redo => self.action_redo(cx),
             CommandId::CopyClip => {
                 if let Some(cid) = self.session.selected_clip_id().cloned() {
                     self.action_copy_clip(&cid, cx);
@@ -1850,22 +2088,7 @@ impl MontageApp {
                     }
                 }
             }
-            CommandId::AddMarker => {
-                let frame = self.session.playhead_frame();
-                let count = self.session.project().markers.len() + 1;
-                if self
-                    .session
-                    .apply(EditCommand::AddMarker {
-                        frame,
-                        label: format!("M{count}"),
-                        color: [1.0, 0.78, 0.2, 1.0],
-                    })
-                    .is_ok()
-                {
-                    self.status_message = format!("Added marker M{count} at frame {frame}");
-                    cx.notify();
-                }
-            }
+            CommandId::AddMarker => self.action_add_marker(cx),
             CommandId::ZoomIn => {
                 self.timeline_axis.zoom_by(1.25, px(0.));
                 cx.notify();
@@ -1925,6 +2148,9 @@ impl Render for MontageApp {
             None => (self.tr(Key::AgentLiveIdle), false, false),
         };
 
+        let undo_shortcut = self.keymap.primary_display(CommandId::Undo);
+        let redo_shortcut = self.keymap.primary_display(CommandId::Redo);
+        let titlebar_menus = render_titlebar_menus(self, window, cx);
         let title_bar = TitleBar::new()
             .app_icon(IconSource::image(crate::APP_ICON))
             .leading(
@@ -1933,87 +2159,34 @@ impl Render for MontageApp {
                     .items_center()
                     .gap(px(4.))
                     .child(
-                        Button::new("btn-new", self.tr(Key::MenuNewProject))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("application-menu", IconName::Menu)
+                            .ghost()
                             .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_new_project(cx))),
+                            .selected(self.app_menu.is_some_and(|open| !open.from_titlebar))
+                            .tooltip(self.tr(Key::MenuApplicationMenu))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_app_menu(cx))),
                     )
                     .child(
-                        Button::new("btn-open", self.tr(Key::MenuOpenProject))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_open_project(cx))),
-                    )
-                    .child(
-                        Button::new("btn-save", self.tr(Key::MenuSave))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_save_project(cx))),
-                    )
-                    .child(
-                        Button::new("btn-undo", self.tr(Key::MenuUndo))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("btn-undo", IconName::Undo)
+                            .ghost()
                             .size(ControlSize::Small)
                             .disabled(!self.session.can_undo())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(lbl) = this.session.undo() {
-                                    this.refresh_preview(true);
-                                    this.status_message = format!("Undid: {lbl}");
-                                    cx.notify();
-                                }
-                            })),
+                            .tooltip(self.tr(Key::MenuUndo))
+                            .shortcut(undo_shortcut)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_undo(cx))),
                     )
                     .child(
-                        Button::new("btn-redo", self.tr(Key::MenuRedo))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("btn-redo", IconName::Redo)
+                            .ghost()
                             .size(ControlSize::Small)
                             .disabled(!self.session.can_redo())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(lbl) = this.session.redo() {
-                                    this.refresh_preview(true);
-                                    this.status_message = format!("Redid: {lbl}");
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                            .tooltip(self.tr(Key::MenuRedo))
+                            .shortcut(redo_shortcut)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_redo(cx))),
+                    )
+                    .children(titlebar_menus),
             )
-            .title(title_text)
-            .trailing(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        LiveIndicator::new("mcp-live-indicator", live_label)
-                            .active(live_active)
-                            .tone(if live_connected {
-                                Tone::Success
-                            } else {
-                                Tone::Neutral
-                            }),
-                    )
-                    .child(
-                        Button::new("btn-settings", self.tr(Key::SettingsTitle))
-                            .icon(IconName::Settings)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(SettingsTab::General, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-theme", "Theme")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_appearance(cx))),
-                    )
-                    .child(
-                        Button::new("btn-export", self.tr(Key::MenuExportVideo))
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_export_video(cx))),
-                    ),
-            );
+            .title(title_text);
 
         // Left pane: Media Library
         let media_panel = self.render_media_panel(cx);
@@ -2058,15 +2231,30 @@ impl Render for MontageApp {
         let status_bar = StatusBar::new()
             .message(self.status_message.clone())
             .trailing(
-                Label::new(format!(
-                    "{}×{} · {:.2} fps · {}",
-                    project.canvas.width,
-                    project.canvas.height,
-                    fps.to_f64(),
-                    tc
-                ))
-                .size(TextSize::XSmall)
-                .color(TextColor::Muted),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        LiveIndicator::new("mcp-live-indicator", live_label)
+                            .active(live_active)
+                            .tone(if live_connected {
+                                Tone::Success
+                            } else {
+                                Tone::Neutral
+                            }),
+                    )
+                    .child(
+                        Label::new(format!(
+                            "{}×{} · {:.2} fps · {}",
+                            project.canvas.width,
+                            project.canvas.height,
+                            fps.to_f64(),
+                            tc
+                        ))
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Muted),
+                    ),
             );
 
         let export_dialog = render_export_dialog(self, window, cx);
@@ -2119,6 +2307,7 @@ impl Render for MontageApp {
                             .child(timeline_panel),
                     )
                     .child(status_bar)
+                    .when_some(render_app_menu(self, window, cx), |el, menu| el.child(menu))
                     .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
                     .when_some(export_dialog, |el, dialog| el.child(dialog)),
             )
