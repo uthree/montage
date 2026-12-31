@@ -13,9 +13,9 @@ use montage_core::{
 };
 use montage_media::{ExportFormat, ExportQuality, VideoCodec, VideoEncoder};
 use montage_session::{
-    DialogueLineRequest, EditCommand, ExportOptions, RenderEngine, Session,
-    list_voicevox_speakers, load_subtitle_file, place_subtitle_cues,
-    synthesize_and_place_dialogue, transcribe_media_with_whisper,
+    DialogueLineRequest, EditCommand, ExportOptions, RenderEngine, Session, list_voicevox_speakers,
+    load_subtitle_file, place_subtitle_cues, synthesize_and_place_dialogue,
+    transcribe_media_with_whisper,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -877,8 +877,16 @@ pub fn dispatch_tool(
                     .and_then(Value::as_u64)
                     .unwrap_or_else(|| p.duration_frames().saturating_sub(1))
             };
-            let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as u32;
-            let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(3).clamp(1, 8) as u32;
+            let cols = args
+                .get("cols")
+                .and_then(Value::as_u64)
+                .unwrap_or(4)
+                .clamp(1, 8) as u32;
+            let rows = args
+                .get("rows")
+                .and_then(Value::as_u64)
+                .unwrap_or(3)
+                .clamp(1, 8) as u32;
 
             let png = renderer
                 .render_contact_sheet_png(p, start, end, cols, rows, 240)
@@ -1154,8 +1162,9 @@ pub fn dispatch_tool(
                         name: "Subtitles".into(),
                     })
                     .map_err(|e| ToolboxError::Session(e.to_string()))?;
-                out.track_id
-                    .ok_or_else(|| ToolboxError::Session("failed to create Subtitles track".into()))?
+                out.track_id.ok_or_else(|| {
+                    ToolboxError::Session("failed to create Subtitles track".into())
+                })?
             };
 
             let mut clips = Vec::with_capacity(entries.len());
@@ -1196,11 +1205,11 @@ pub fn dispatch_tool(
                     },
                     color: ColorGrade::default(),
                     video_fade: FadeEnvelope::default(),
-                effects: ClipEffects::default(),
-                animation: ClipAnimation::default(),
-                transition_in: None,
-                speed: 1.0,
-                group_id: None,
+                    effects: ClipEffects::default(),
+                    animation: ClipAnimation::default(),
+                    transition_in: None,
+                    speed: 1.0,
+                    group_id: None,
                     audio: AudioParams::default(),
                 });
             }
@@ -1220,15 +1229,24 @@ pub fn dispatch_tool(
         }
         "import_subtitles" => {
             let path = PathBuf::from(req_str(&args, "path")?);
-            let track_id = args.get("track_id").and_then(Value::as_str).map(TrackId::from);
-            let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(52.0) as f32;
-            let y_offset = args.get("y_offset").and_then(Value::as_f64).map(|v| v as f32);
+            let track_id = args
+                .get("track_id")
+                .and_then(Value::as_str)
+                .map(TrackId::from);
+            let font_size = args
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(52.0) as f32;
+            let y_offset = args
+                .get("y_offset")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
             let offset_secs = args
                 .get("time_offset_secs")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
-            let cues = load_subtitle_file(&path)
-                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            let cues =
+                load_subtitle_file(&path).map_err(|e| ToolboxError::Session(e.to_string()))?;
             let (tid, clip_ids) =
                 place_subtitle_cues(session, &cues, track_id, font_size, y_offset, offset_secs)
                     .map_err(|e| ToolboxError::Session(e.to_string()))?;
@@ -1255,8 +1273,14 @@ pub fn dispatch_tool(
             let language = args.get("language").and_then(Value::as_str);
             let model = args.get("model").and_then(Value::as_str);
             let whisper_cmd = args.get("whisper_cmd").and_then(Value::as_str);
-            let track_id = args.get("track_id").and_then(Value::as_str).map(TrackId::from);
-            let font_size = args.get("font_size").and_then(Value::as_f64).unwrap_or(52.0) as f32;
+            let track_id = args
+                .get("track_id")
+                .and_then(Value::as_str)
+                .map(TrackId::from);
+            let font_size = args
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .unwrap_or(52.0) as f32;
             let offset_secs = args
                 .get("time_offset_secs")
                 .and_then(Value::as_f64)
@@ -1292,15 +1316,12 @@ pub fn dispatch_tool(
                 req_u64(&args, "end_frame")?
             };
             let ripple = args.get("ripple").and_then(Value::as_bool).unwrap_or(true);
-            let track_ids = args
-                .get("track_ids")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(TrackId::from)
-                        .collect::<Vec<_>>()
-                });
+            let track_ids = args.get("track_ids").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(TrackId::from)
+                    .collect::<Vec<_>>()
+            });
 
             session
                 .apply(EditCommand::CutRange {
@@ -1326,8 +1347,8 @@ pub fn dispatch_tool(
                 .and_then(Value::as_str)
                 .unwrap_or(&session.project().voicevox_url)
                 .to_string();
-            let (version, speakers) = list_voicevox_speakers(&url)
-                .map_err(|e| ToolboxError::Session(e.to_string()))?;
+            let (version, speakers) =
+                list_voicevox_speakers(&url).map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({
                 "url": url,
                 "version": version,
@@ -1343,16 +1364,19 @@ pub fn dispatch_tool(
             let rig = if let Some(path_str) = args.get("path").and_then(Value::as_str) {
                 detect_portrait_rig(PathBuf::from(path_str))
             } else if let Some(ch_name) = args.get("character").and_then(Value::as_str) {
-                let ch = session
-                    .project()
-                    .find_character(ch_name)
-                    .ok_or_else(|| ToolboxError::InvalidArg(format!("character not found: {ch_name}")))?;
+                let ch = session.project().find_character(ch_name).ok_or_else(|| {
+                    ToolboxError::InvalidArg(format!("character not found: {ch_name}"))
+                })?;
                 ch.portrait_rig
                     .clone()
                     .or_else(|| ch.portrait_path.clone().map(detect_portrait_rig))
-                    .ok_or_else(|| ToolboxError::InvalidArg("character has no portrait configured".into()))?
+                    .ok_or_else(|| {
+                        ToolboxError::InvalidArg("character has no portrait configured".into())
+                    })?
             } else {
-                return Err(ToolboxError::InvalidArg("provide 'character' or 'path'".into()));
+                return Err(ToolboxError::InvalidArg(
+                    "provide 'character' or 'path'".into(),
+                ));
             };
             let info = renderer
                 .inspect_portrait_rig(&rig)
@@ -1479,10 +1503,7 @@ pub fn dispatch_tool(
                 .get("start_sec")
                 .and_then(Value::as_f64)
                 .map(|s| secs_to_frames(s, fps));
-            let gap_secs = args
-                .get("gap_secs")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.25);
+            let gap_secs = args.get("gap_secs").and_then(Value::as_f64).unwrap_or(0.25);
             let expression = args
                 .get("expression")
                 .and_then(Value::as_str)
@@ -1525,10 +1546,7 @@ pub fn dispatch_tool(
                 .and_then(Value::as_array)
                 .ok_or_else(|| ToolboxError::InvalidArg("missing array field 'lines'".into()))?;
             let fps = session.project().canvas.fps;
-            let default_gap = args
-                .get("gap_secs")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.25);
+            let default_gap = args.get("gap_secs").and_then(Value::as_f64).unwrap_or(0.25);
             let mut next_start = args
                 .get("start_sec")
                 .and_then(Value::as_f64)
@@ -1769,7 +1787,9 @@ pub fn dispatch_tool(
                     transform: t,
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "transform": t })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "transform": t }),
+            ))
         }
         "set_clip_color" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -1846,7 +1866,9 @@ pub fn dispatch_tool(
                     effects: fx,
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "effects": fx })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "effects": fx }),
+            ))
         }
         "set_clip_fade" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -1867,7 +1889,9 @@ pub fn dispatch_tool(
                     fade,
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "video_fade": fade })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "video_fade": fade }),
+            ))
         }
         "set_clip_animation" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -1920,7 +1944,9 @@ pub fn dispatch_tool(
                     animation: animation.clone(),
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "animation": animation })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "animation": animation }),
+            ))
         }
         "set_clip_transition" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -1958,7 +1984,9 @@ pub fn dispatch_tool(
                     transition_in,
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "transition_in": transition_in })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "transition_in": transition_in }),
+            ))
         }
         "set_clip_speed" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -2040,7 +2068,9 @@ pub fn dispatch_tool(
                     audio,
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "audio": audio })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "audio": audio }),
+            ))
         }
         "set_clip_text" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -2049,7 +2079,9 @@ pub fn dispatch_tool(
                 .find_clip(&clip_id)
                 .ok_or_else(|| ToolboxError::InvalidArg(format!("clip not found: {clip_id}")))?;
             let ClipSource::Text(mut overlay) = clip.source.clone() else {
-                return Err(ToolboxError::InvalidArg("clip is not a text overlay".into()));
+                return Err(ToolboxError::InvalidArg(
+                    "clip is not a text overlay".into(),
+                ));
             };
             if let Some(v) = args.get("text").and_then(Value::as_str) {
                 overlay.text = v.to_string();
@@ -2084,7 +2116,9 @@ pub fn dispatch_tool(
                     text: overlay.clone(),
                 })
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "clip_id": clip_id, "text": overlay })))
+            Ok(ToolOutput::json(
+                json!({ "clip_id": clip_id, "text": overlay }),
+            ))
         }
         "set_portrait_expression" => {
             let clip_id = ClipId::from(req_str(&args, "clip_id")?);
@@ -2093,7 +2127,9 @@ pub fn dispatch_tool(
                 .find_clip(&clip_id)
                 .ok_or_else(|| ToolboxError::InvalidArg(format!("clip not found: {clip_id}")))?;
             let ClipSource::Portrait(existing) = clip.source.clone() else {
-                return Err(ToolboxError::InvalidArg("clip is not a portrait clip".into()));
+                return Err(ToolboxError::InvalidArg(
+                    "clip is not a portrait clip".into(),
+                ));
             };
             let mut expr = existing.expression.clone();
             if let Some(name) = args.get("expression").and_then(Value::as_str) {
@@ -2176,7 +2212,9 @@ pub fn dispatch_tool(
                 session.save()
             }
             .map_err(|e| ToolboxError::Session(e.to_string()))?;
-            Ok(ToolOutput::json(json!({ "saved": saved.display().to_string() })))
+            Ok(ToolOutput::json(
+                json!({ "saved": saved.display().to_string() }),
+            ))
         }
         "export_video" => {
             let output_path = PathBuf::from(req_str(&args, "output_path")?);
@@ -2385,8 +2423,8 @@ mod tests {
         assert!(res.text.contains("clip_id"));
         assert_eq!(session.project().duration_frames(), 60);
 
-        let inspected = dispatch_tool(&mut session, &mut renderer, "inspect_timeline", json!({}))
-            .unwrap();
+        let inspected =
+            dispatch_tool(&mut session, &mut renderer, "inspect_timeline", json!({})).unwrap();
         assert!(inspected.text.contains("AI Edited Title"));
 
         // Verify wgpu visual feedback tools (`preview_frame` & `contact_sheet`) and JSON save roundtrip.
@@ -2408,8 +2446,10 @@ mod tests {
             assert!(sheet.image_png_base64.is_some());
         }
 
-        let save_path =
-            std::env::temp_dir().join(format!("montage-toolbox-e2e-{}.montage", std::process::id()));
+        let save_path = std::env::temp_dir().join(format!(
+            "montage-toolbox-e2e-{}.montage",
+            std::process::id()
+        ));
         dispatch_tool(
             &mut session,
             &mut renderer,

@@ -56,7 +56,9 @@ pub struct VoicevoxEngineStatus {
 #[derive(Debug, thiserror::Error)]
 pub enum VoicevoxEngineError {
     /// Endpoint URL is invalid or not a numeric loopback HTTP address.
-    #[error("local engine management requires a numeric loopback HTTP URL (e.g. http://127.0.0.1:50021): {0}")]
+    #[error(
+        "local engine management requires a numeric loopback HTTP URL (e.g. http://127.0.0.1:50021): {0}"
+    )]
     UnsupportedUrl(String),
     /// No executable was configured or found in standard locations.
     #[error("VOICEVOX Engine executable not found; select `run.exe` / `run` in Settings")]
@@ -328,7 +330,12 @@ pub fn find_voicevox_engines() -> Vec<PathBuf> {
     {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             let base = PathBuf::from(local_app_data);
-            candidates.push(base.join("Programs").join("VOICEVOX").join("vv-engine").join("run.exe"));
+            candidates.push(
+                base.join("Programs")
+                    .join("VOICEVOX")
+                    .join("vv-engine")
+                    .join("run.exe"),
+            );
             candidates.push(base.join("VOICEVOX").join("vv-engine").join("run.exe"));
             candidates.push(
                 base.join("Programs")

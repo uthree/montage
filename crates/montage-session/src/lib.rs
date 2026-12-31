@@ -14,8 +14,8 @@ pub use command::{CommandOutcome, EditCommand};
 pub use dialogue::{
     DialogueLineRequest, DialoguePlacement, list_voicevox_speakers, synthesize_and_place_dialogue,
 };
-pub use montage_tts::TtsSpeaker;
 pub use error::SessionError;
+pub use montage_tts::TtsSpeaker;
 pub use portrait::{PortraitComposer, PortraitFrame, PortraitRigInfo};
 pub use render::{
     AudioAnalysis, AudioPlayback, AudioSegment, ExportOptions, ExportReport, RenderEngine,

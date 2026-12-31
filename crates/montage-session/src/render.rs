@@ -289,19 +289,18 @@ impl RenderEngine {
         let mut cur_silent: Option<(f64, f64, f64, usize)> = None;
         let mut cur_active: Option<(f64, f64, f64, usize)> = None;
 
-        let flush = |seg: Option<(f64, f64, f64, usize)>,
-                     min_len: f64,
-                     out: &mut Vec<AudioSegment>| {
-            if let Some((s, e, sum_db, cnt)) = seg
-                && (e - s) >= min_len
-            {
-                out.push(AudioSegment {
-                    start_secs: s,
-                    end_secs: e,
-                    rms_db: (sum_db / cnt.max(1) as f64) as f32,
-                });
-            }
-        };
+        let flush =
+            |seg: Option<(f64, f64, f64, usize)>, min_len: f64, out: &mut Vec<AudioSegment>| {
+                if let Some((s, e, sum_db, cnt)) = seg
+                    && (e - s) >= min_len
+                {
+                    out.push(AudioSegment {
+                        start_secs: s,
+                        end_secs: e,
+                        rms_db: (sum_db / cnt.max(1) as f64) as f32,
+                    });
+                }
+            };
 
         let mut offset = 0usize;
         while offset < stereo_frames {
@@ -406,7 +405,8 @@ impl RenderEngine {
 
     /// Probes a media file on disk to construct a [`MediaAsset`].
     pub fn probe_asset(&self, path: &Path) -> Result<MediaAsset, SessionError> {
-        probe_media(self.ffmpeg_paths.as_ref(), path).map_err(|e| SessionError::Media(e.to_string()))
+        probe_media(self.ffmpeg_paths.as_ref(), path)
+            .map_err(|e| SessionError::Media(e.to_string()))
     }
 
     fn compositor_mut(&mut self) -> Result<&mut GpuCompositor, SessionError> {
@@ -471,13 +471,9 @@ impl RenderEngine {
                     continue;
                 }
                 let (eval_transform, effective_opacity) = match transform_override {
-                    Some((override_id, override_t)) if override_id == &clip.id => clip
-                        .evaluate_visual_with_transform(
-                            frame,
-                            canvas_w,
-                            canvas_h,
-                            override_t,
-                        ),
+                    Some((override_id, override_t)) if override_id == &clip.id => {
+                        clip.evaluate_visual_with_transform(frame, canvas_w, canvas_h, override_t)
+                    }
                     _ => clip.evaluate_visual(frame, canvas_w, canvas_h),
                 };
                 if effective_opacity <= 0.0 {
@@ -530,10 +526,11 @@ impl RenderEngine {
                     }
                     ClipSource::Portrait(portrait) => {
                         let local_secs = frames_to_secs(frame - clip.start_frame, fps);
-                        if let Ok(pf) =
-                            self.portrait_composer
-                                .render_portrait(clip.id.as_str(), portrait, local_secs)
-                        {
+                        if let Ok(pf) = self.portrait_composer.render_portrait(
+                            clip.id.as_str(),
+                            portrait,
+                            local_secs,
+                        ) {
                             prepared.push(PreparedLayer {
                                 clip_id: clip.id.clone(),
                                 width: pf.width,
@@ -578,9 +575,9 @@ impl RenderEngine {
                             }
                             MediaKind::Video => {
                                 let local = frame.saturating_sub(clip.start_frame);
-                                let scaled_offset =
-                                    ((local as f64) * f64::from(clip.speed.max(0.0))).round()
-                                        as u64;
+                                let scaled_offset = ((local as f64)
+                                    * f64::from(clip.speed.max(0.0)))
+                                .round() as u64;
                                 let source_frame = source_in_frame.saturating_add(scaled_offset);
                                 let cache_key = (asset_id.clone(), source_frame, width, height);
                                 if !self.video_cache.contains_key(&cache_key) {
@@ -611,7 +608,12 @@ impl RenderEngine {
                                                 self.stream_decoders.remove(&stream_key);
                                                 let ts = frames_to_secs(source_frame, fps);
                                                 decoder
-                                                    .decode_video_frame(&asset.path, ts, width, height)
+                                                    .decode_video_frame(
+                                                        &asset.path,
+                                                        ts,
+                                                        width,
+                                                        height,
+                                                    )
                                                     .ok()
                                             })
                                     } else {
@@ -660,7 +662,8 @@ impl RenderEngine {
                     p.height as f32 / scale_y_ratio.max(1e-4),
                 ],
             };
-            self.last_clip_base_sizes.insert(p.clip_id.clone(), base_size);
+            self.last_clip_base_sizes
+                .insert(p.clip_id.clone(), base_size);
         }
 
         let layers: Vec<RenderLayer<'_>> = prepared
@@ -708,15 +711,15 @@ impl RenderEngine {
         let cols = cols.clamp(1, 8);
         let rows = rows.clamp(1, 8);
         let cell_w = cell_width.clamp(64, 640);
-        let aspect =
-            project.canvas.height.max(1) as f32 / project.canvas.width.max(1) as f32;
+        let aspect = project.canvas.height.max(1) as f32 / project.canvas.width.max(1) as f32;
         let cell_h = ((cell_w as f32 * aspect).round() as u32).max(36);
         let count = (cols * rows) as usize;
         let span = end_frame.saturating_sub(start_frame);
 
         let sheet_w = cols * cell_w;
         let sheet_h = rows * cell_h;
-        let mut sheet: RgbaImage = ImageBuffer::from_pixel(sheet_w, sheet_h, Rgba([16, 16, 18, 255]));
+        let mut sheet: RgbaImage =
+            ImageBuffer::from_pixel(sheet_w, sheet_h, Rgba([16, 16, 18, 255]));
 
         for i in 0..count {
             let f = if count <= 1 {
@@ -894,7 +897,8 @@ impl RenderEngine {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| SessionError::Media("no working ffmpeg encoder found".into())))
+        Err(last_err
+            .unwrap_or_else(|| SessionError::Media("no working ffmpeg encoder found".into())))
     }
 }
 
@@ -923,12 +927,7 @@ impl AudioPlayback {
     }
 
     /// Starts synchronized audio playback from timeline `frame`.
-    pub fn play_from_frame(
-        &mut self,
-        project: &Project,
-        renderer: &mut RenderEngine,
-        frame: u64,
-    ) {
+    pub fn play_from_frame(&mut self, project: &Project, renderer: &mut RenderEngine, frame: u64) {
         if self.dirty {
             let pcm = renderer.mix_preview_audio(project, self.sample_rate);
             self.player.set_buffer(pcm);
@@ -1018,7 +1017,8 @@ mod tests {
         for y in 0..height {
             for x in 0..width {
                 let idx = ((y * width + x) * 4) as usize;
-                let luma = f64::from(rgba[idx]) + f64::from(rgba[idx + 1]) + f64::from(rgba[idx + 2]);
+                let luma =
+                    f64::from(rgba[idx]) + f64::from(rgba[idx + 1]) + f64::from(rgba[idx + 2]);
                 if luma > 180.0 {
                     sum_x += f64::from(x);
                     sum_y += f64::from(y);
@@ -1069,7 +1069,10 @@ mod tests {
         let (mx, my) = centroid_of_bright_pixels(&moved_rgba, 320, 180);
         assert!(mx - bx > 40.0, "expected text to shift right: {bx} -> {mx}");
         assert!(my - by > 20.0, "expected text to shift down: {by} -> {my}");
-        assert_eq!(text_project.tracks[0].clips[0].transform, Transform2D::default());
+        assert_eq!(
+            text_project.tracks[0].clips[0].transform,
+            Transform2D::default()
+        );
 
         // 2. Non-text clip (Color solid scaled down to a rectangle)
         let mut color_project = Project::new("ColorOverrideTest");
@@ -1106,8 +1109,14 @@ mod tests {
 
         let (cbx, cby) = centroid_of_bright_pixels(&base_color, 320, 180);
         let (cmx, cmy) = centroid_of_bright_pixels(&moved_color, 320, 180);
-        assert!(cbx - cmx > 40.0, "expected color object to shift left: {cbx} -> {cmx}");
-        assert!(cby - cmy > 20.0, "expected color object to shift up: {cby} -> {cmy}");
+        assert!(
+            cbx - cmx > 40.0,
+            "expected color object to shift left: {cbx} -> {cmx}"
+        );
+        assert!(
+            cby - cmy > 20.0,
+            "expected color object to shift up: {cby} -> {cmy}"
+        );
         assert_eq!(color_project.tracks[0].clips[0].transform.x, 0.0);
     }
 
@@ -1154,8 +1163,16 @@ mod tests {
         project.assets.push(wide_asset);
 
         let sq = engine.clip_canvas_base_size(&project, &square_clip);
-        assert!((sq[0] - 1080.0).abs() < 1e-2, "square image width: {}", sq[0]);
-        assert!((sq[1] - 1080.0).abs() < 1e-2, "square image height: {}", sq[1]);
+        assert!(
+            (sq[0] - 1080.0).abs() < 1e-2,
+            "square image width: {}",
+            sq[0]
+        );
+        assert!(
+            (sq[1] - 1080.0).abs() < 1e-2,
+            "square image height: {}",
+            sq[1]
+        );
 
         let wd = engine.clip_canvas_base_size(&project, &wide_clip);
         assert!((wd[0] - 1920.0).abs() < 1e-2, "wide image width: {}", wd[0]);

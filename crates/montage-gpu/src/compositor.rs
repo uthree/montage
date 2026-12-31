@@ -371,7 +371,8 @@ impl GpuCompositor {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.queue.write_buffer(&ubo, 0, bytemuck::bytes_of(&uniforms));
+            self.queue
+                .write_buffer(&ubo, 0, bytemuck::bytes_of(&uniforms));
 
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("montage-layer-bg"),
@@ -567,7 +568,15 @@ mod tests {
             .unwrap();
         let center = ((32 * 64) + 32) * 4;
         // Green should be keyed out, revealing the blue background clear color!
-        assert!(frame[center + 2] > 180, "expected blue background, got {:?}", &frame[center..center + 4]);
-        assert!(frame[center + 1] < 60, "expected green keyed out, got {:?}", &frame[center..center + 4]);
+        assert!(
+            frame[center + 2] > 180,
+            "expected blue background, got {:?}",
+            &frame[center..center + 4]
+        );
+        assert!(
+            frame[center + 1] < 60,
+            "expected green keyed out, got {:?}",
+            &frame[center..center + 4]
+        );
     }
 }

@@ -213,13 +213,17 @@ fn apply_to_project(
     match cmd {
         EditCommand::RenameProject { name } => {
             if name.trim().is_empty() {
-                return Err(CoreError::InvalidOperation("project name cannot be empty".into()).into());
+                return Err(
+                    CoreError::InvalidOperation("project name cannot be empty".into()).into(),
+                );
             }
             project.name = name;
         }
         EditCommand::SetCanvas { canvas } => {
             if canvas.width == 0 || canvas.height == 0 {
-                return Err(CoreError::InvalidOperation("canvas dimensions must be > 0".into()).into());
+                return Err(
+                    CoreError::InvalidOperation("canvas dimensions must be > 0".into()).into(),
+                );
             }
             project.canvas = canvas;
         }
@@ -285,10 +289,10 @@ fn apply_to_project(
         }
         EditCommand::AddClip { track_id, clip } => {
             if clip.duration_frames == 0 {
-                return Err(
-                    CoreError::InvalidOperation("clip duration must be at least 1 frame".into())
-                        .into(),
-                );
+                return Err(CoreError::InvalidOperation(
+                    "clip duration must be at least 1 frame".into(),
+                )
+                .into());
             }
             if let ClipSource::Media { asset_id, .. } = &clip.source
                 && project.asset(asset_id).is_none()
@@ -376,10 +380,10 @@ fn apply_to_project(
             source_in_frame,
         } => {
             if duration_frames == 0 {
-                return Err(
-                    CoreError::InvalidOperation("clip duration must be at least 1 frame".into())
-                        .into(),
-                );
+                return Err(CoreError::InvalidOperation(
+                    "clip duration must be at least 1 frame".into(),
+                )
+                .into());
             }
             let track_idx = project
                 .tracks
@@ -396,8 +400,12 @@ fn apply_to_project(
                 .ok_or_else(|| CoreError::ClipNotFound(clip_id.to_string()))?;
             clip.start_frame = start_frame;
             clip.duration_frames = duration_frames;
-            if let (Some(new_in), ClipSource::Media { source_in_frame, .. }) =
-                (source_in_frame, &mut clip.source)
+            if let (
+                Some(new_in),
+                ClipSource::Media {
+                    source_in_frame, ..
+                },
+            ) = (source_in_frame, &mut clip.source)
             {
                 *source_in_frame = new_in;
             }
@@ -481,9 +489,7 @@ fn apply_to_project(
                 .iter()
                 .find(|c| c.id == clip_id)
                 .and_then(|c| c.group_id.clone());
-            project.tracks[track_idx]
-                .clips
-                .retain(|c| c.id != clip_id);
+            project.tracks[track_idx].clips.retain(|c| c.id != clip_id);
             if let Some(gid) = group_id {
                 for track in &mut project.tracks {
                     if !track.locked {
@@ -495,7 +501,9 @@ fn apply_to_project(
         }
         EditCommand::GroupClips { clip_ids } => {
             if clip_ids.is_empty() {
-                return Err(CoreError::InvalidOperation("no clips specified to group".into()).into());
+                return Err(
+                    CoreError::InvalidOperation("no clips specified to group".into()).into(),
+                );
             }
             let gid = montage_core::GroupId::new();
             for cid in &clip_ids {
@@ -713,10 +721,9 @@ fn apply_to_project(
                     }
                 }
                 _ => {
-                    return Err(CoreError::InvalidOperation(
-                        "clip is not a portrait clip".into(),
-                    )
-                    .into());
+                    return Err(
+                        CoreError::InvalidOperation("clip is not a portrait clip".into()).into(),
+                    );
                 }
             }
             outcome.clip_id = Some(clip_id);
@@ -728,10 +735,9 @@ fn apply_to_project(
             match &mut clip.source {
                 ClipSource::Text(existing) => *existing = text,
                 _ => {
-                    return Err(CoreError::InvalidOperation(
-                        "clip is not a text overlay".into(),
-                    )
-                    .into());
+                    return Err(
+                        CoreError::InvalidOperation("clip is not a text overlay".into()).into(),
+                    );
                 }
             }
             outcome.clip_id = Some(clip_id);
@@ -960,13 +966,25 @@ mod tests {
             .unwrap();
         assert!(split.secondary_clip_id.is_some());
         assert_eq!(session.project().track(&v1).unwrap().clips.len(), 2);
-        assert_eq!(session.project().track(&v1).unwrap().clips[0].duration_frames, 30);
-        assert_eq!(session.project().track(&v1).unwrap().clips[1].start_frame, 30);
-        assert_eq!(session.project().track(&v1).unwrap().clips[1].duration_frames, 60);
+        assert_eq!(
+            session.project().track(&v1).unwrap().clips[0].duration_frames,
+            30
+        );
+        assert_eq!(
+            session.project().track(&v1).unwrap().clips[1].start_frame,
+            30
+        );
+        assert_eq!(
+            session.project().track(&v1).unwrap().clips[1].duration_frames,
+            60
+        );
 
         assert_eq!(session.undo().as_deref(), Some("Split clip"));
         assert_eq!(session.project().track(&v1).unwrap().clips.len(), 1);
-        assert_eq!(session.project().track(&v1).unwrap().clips[0].duration_frames, 90);
+        assert_eq!(
+            session.project().track(&v1).unwrap().clips[0].duration_frames,
+            90
+        );
 
         assert_eq!(session.redo().as_deref(), Some("Split clip"));
         assert_eq!(session.project().track(&v1).unwrap().clips.len(), 2);

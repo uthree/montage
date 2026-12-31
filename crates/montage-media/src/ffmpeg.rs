@@ -118,7 +118,12 @@ impl ExportFormat {
 
     /// Parses a format from its extension or common name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        match name
+            .trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "mp4" | "m4v" => Some(Self::Mp4),
             "mov" | "qt" | "quicktime" => Some(Self::Mov),
             "webm" => Some(Self::WebM),
@@ -434,10 +439,10 @@ impl VideoEncoder {
         fps: FrameRate,
         quality: ExportQuality,
     ) -> Vec<String> {
-        let bitrate_k = ((f64::from(width) * f64::from(height) * fps.to_f64() * quality.bpp_factor())
-            / 1000.0)
-            .round()
-            .max(1000.0) as u64;
+        let bitrate_k =
+            ((f64::from(width) * f64::from(height) * fps.to_f64() * quality.bpp_factor()) / 1000.0)
+                .round()
+                .max(1000.0) as u64;
         let bitrate = format!("{bitrate_k}k");
 
         match self {
@@ -1021,12 +1026,10 @@ impl FfmpegEncoder {
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(MediaError::InvalidArgument("encoder already closed".into()));
         };
-        stdin
-            .write_all(rgba)
-            .map_err(|source| MediaError::Process {
-                program: "ffmpeg".into(),
-                source,
-            })
+        stdin.write_all(rgba).map_err(|source| MediaError::Process {
+            program: "ffmpeg".into(),
+            source,
+        })
     }
 
     /// Closes stdin and waits for `ffmpeg` to finalize the output file.
@@ -1067,13 +1070,20 @@ mod tests {
         assert_eq!(ExportFormat::from_name("webm"), Some(ExportFormat::WebM));
         assert_eq!(ExportFormat::from_name("mkv"), Some(ExportFormat::Mkv));
         assert_eq!(ExportFormat::from_name("gif"), Some(ExportFormat::Gif));
-        assert_eq!(ExportFormat::from_path(Path::new("clip.mov")), Some(ExportFormat::Mov));
+        assert_eq!(
+            ExportFormat::from_path(Path::new("clip.mov")),
+            Some(ExportFormat::Mov)
+        );
 
         assert!(ExportFormat::Mp4.supports_audio());
         assert!(ExportFormat::Mov.supports_faststart());
         assert!(!ExportFormat::WebM.supports_faststart());
         assert!(!ExportFormat::Gif.supports_audio());
-        assert!(ExportFormat::Mov.supported_codecs().contains(&VideoCodec::ProRes));
+        assert!(
+            ExportFormat::Mov
+                .supported_codecs()
+                .contains(&VideoCodec::ProRes)
+        );
         assert_eq!(ExportFormat::WebM.default_codec(), VideoCodec::Vp9);
     }
 
@@ -1114,7 +1124,8 @@ mod tests {
 
     #[test]
     fn encoder_listing_matches_exact_token() {
-        let sample = " V....D libx264  H.264\n V....D libx264rgb H.264 RGB\n VF...D prores_ks ProRes\n";
+        let sample =
+            " V....D libx264  H.264\n V....D libx264rgb H.264 RGB\n VF...D prores_ks ProRes\n";
         assert!(encoder_listed(sample, "libx264"));
         assert!(encoder_listed(sample, "prores_ks"));
         assert!(!encoder_listed(sample, "prores"));

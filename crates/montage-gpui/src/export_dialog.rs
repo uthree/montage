@@ -251,12 +251,7 @@ impl ExportDialogState {
     }
 
     /// Concise one-line summary of the effective export parameters.
-    pub fn summary_line(
-        &self,
-        project_w: u32,
-        project_h: u32,
-        project_fps: FrameRate,
-    ) -> String {
+    pub fn summary_line(&self, project_w: u32, project_h: u32, project_fps: FrameRate) -> String {
         let (w, h) = self.resolution.resolved_dimensions(project_w, project_h);
         let fps = self.fps.resolved_fps(project_fps);
         let encoder_part = match self.resolved_encoder() {
@@ -483,26 +478,20 @@ pub fn render_export_dialog(
                     .flex_wrap()
                     .gap(px(6.))
                     .child(
-                        Button::new(
-                            "export-ffmpeg-copy",
-                            t(Key::ExportFfmpegCopyCmd, lang),
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Small)
-                        .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
-                        }),
+                        Button::new("export-ffmpeg-copy", t(Key::ExportFfmpegCopyCmd, lang))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Small)
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
+                            }),
                     )
                     .child(
-                        Button::new(
-                            "export-ffmpeg-recheck",
-                            t(Key::ExportFfmpegRecheck, lang),
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Small)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.recheck_export_ffmpeg(cx);
-                        })),
+                        Button::new("export-ffmpeg-recheck", t(Key::ExportFfmpegRecheck, lang))
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.recheck_export_ffmpeg(cx);
+                            })),
                     ),
             )
     });
@@ -516,8 +505,11 @@ pub fn render_export_dialog(
     });
 
     let empty_warning = timeline_empty.then(|| {
-        Banner::new("export-empty-timeline-banner", t(Key::ExportEmptyTimeline, lang))
-            .tone(Tone::Warning)
+        Banner::new(
+            "export-empty-timeline-banner",
+            t(Key::ExportEmptyTimeline, lang),
+        )
+        .tone(Tone::Warning)
     });
 
     let form = div()
@@ -538,10 +530,7 @@ pub fn render_export_dialog(
             section(SharedString::from(t(Key::ExportResolution, lang)))
                 .child(choices_row(resolution_buttons)),
         )
-        .child(
-            section(SharedString::from(t(Key::ExportFps, lang)))
-                .child(choices_row(fps_buttons)),
-        )
+        .child(section(SharedString::from(t(Key::ExportFps, lang))).child(choices_row(fps_buttons)))
         .child(
             section(SharedString::from(t(Key::ExportQuality, lang)))
                 .child(choices_row(quality_buttons))

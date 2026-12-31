@@ -158,20 +158,23 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let out_path = args.get(1).ok_or("missing output video path")?;
     let format = flag_value(args, "--format")
         .map(|name| {
-            ExportFormat::from_name(&name)
-                .ok_or_else(|| format!("unknown format '{name}' (expected mp4, mov, webm, mkv, gif)"))
+            ExportFormat::from_name(&name).ok_or_else(|| {
+                format!("unknown format '{name}' (expected mp4, mov, webm, mkv, gif)")
+            })
         })
         .transpose()?;
     let codec = flag_value(args, "--codec")
         .map(|name| {
-            VideoCodec::from_name(&name)
-                .ok_or_else(|| format!("unknown codec '{name}' (expected h264, h265, prores, vp9, gif)"))
+            VideoCodec::from_name(&name).ok_or_else(|| {
+                format!("unknown codec '{name}' (expected h264, h265, prores, vp9, gif)")
+            })
         })
         .transpose()?;
     let quality = flag_value(args, "--quality")
         .map(|name| {
-            ExportQuality::from_name(&name)
-                .ok_or_else(|| format!("unknown quality '{name}' (expected low, medium, high, maximum)"))
+            ExportQuality::from_name(&name).ok_or_else(|| {
+                format!("unknown quality '{name}' (expected low, medium, high, maximum)")
+            })
         })
         .transpose()?
         .unwrap_or(ExportQuality::High);
@@ -188,8 +191,7 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let height = flag_value(args, "--height").and_then(|v| v.parse().ok());
     let encoder = flag_value(args, "--encoder")
         .map(|name| {
-            VideoEncoder::from_name(&name)
-                .ok_or_else(|| format!("unknown encoder '{name}'"))
+            VideoEncoder::from_name(&name).ok_or_else(|| format!("unknown encoder '{name}'"))
         })
         .transpose()?;
 
@@ -259,12 +261,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
     let binary = find_mcp_binary("montage-mcp");
     let spec = montage_mcp_spec(binary);
 
-    let outcomes = setup_external_mcp(
-        McpSetupTarget::ALL,
-        &spec,
-        include_uninstalled,
-        check_only,
-    );
+    let outcomes = setup_external_mcp(McpSetupTarget::ALL, &spec, include_uninstalled, check_only);
     for item in outcomes {
         println!(
             "[{}] {:?}: {}",
@@ -280,7 +277,5 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == flag)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
