@@ -992,7 +992,11 @@ impl MontageApp {
         }
     }
 
-    pub(crate) fn execute_app_menu_action(&mut self, action: AppMenuAction, cx: &mut Context<Self>) {
+    pub(crate) fn execute_app_menu_action(
+        &mut self,
+        action: AppMenuAction,
+        cx: &mut Context<Self>,
+    ) {
         self.app_menu = None;
         match action {
             AppMenuAction::NewProject => self.action_new_project(cx),

@@ -37,11 +37,8 @@ const CHECK_WIDTH: Pixels = px(14.0);
 const CHECK: &str = "✓";
 
 /// Categories pinned directly in the title bar, matching Auris Studio's defaults.
-pub(crate) const PINNED_CATEGORIES: &[MenuCategory] = &[
-    MenuCategory::File,
-    MenuCategory::Edit,
-    MenuCategory::View,
-];
+pub(crate) const PINNED_CATEGORIES: &[MenuCategory] =
+    &[MenuCategory::File, MenuCategory::Edit, MenuCategory::View];
 
 /// Top-level menu categories in display order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,7 +618,11 @@ pub(crate) fn render_app_menu(
         );
 
     if open.from_titlebar
-        && let Some(bounds) = app.menu_title_bounds().borrow().get(&section_index).copied()
+        && let Some(bounds) = app
+            .menu_title_bounds()
+            .borrow()
+            .get(&section_index)
+            .copied()
     {
         return Some(
             deferred(
