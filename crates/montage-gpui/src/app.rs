@@ -13,7 +13,8 @@ use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ControlSize, Direction,
-    EmptyState, IconName, Label, ListItem, LiveIndicator, ProgressBar, Readout, SectionHeader,
+    EmptyState, IconName, IconSource, Label, ListItem, LiveIndicator, ProgressBar, Readout,
+    SectionHeader,
     Segment, SegmentedControl, Slider, StatusBar, TextColor, TextInput, TextInputEvent, TextSize,
     Theme, TitleBar, Tone, WindowFrame,
 };
@@ -1574,6 +1575,7 @@ impl Render for MontageApp {
         };
 
         let title_bar = TitleBar::new()
+            .app_icon(IconSource::image(crate::APP_ICON))
             .leading(
                 div()
                     .flex()
