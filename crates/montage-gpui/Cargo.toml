@@ -26,3 +26,6 @@ montage-session.workspace = true
 montage-toolbox.workspace = true
 rfd.workspace = true
 smallvec = "1"
+
+[build-dependencies]
+embed-resource = "3.0"
