@@ -133,10 +133,10 @@ impl TextRasterizer {
         };
         let stroke_margin = outline_radius.ceil() as u32 + 2;
 
-        let pad_x = ((font_size * 0.45).round().max(12.0) as u32)
-            .max(stroke_margin + shadow_margin_x);
-        let pad_y = ((font_size * 0.30).round().max(8.0) as u32)
-            .max(stroke_margin + shadow_margin_y);
+        let pad_x =
+            ((font_size * 0.45).round().max(12.0) as u32).max(stroke_margin + shadow_margin_x);
+        let pad_y =
+            ((font_size * 0.30).round().max(8.0) as u32).max(stroke_margin + shadow_margin_y);
 
         // When centered or right-aligned, cosmic-text lays out against `max_width`.
         let layout_w = if matches!(overlay.align, TextAlign::Left) {
@@ -177,7 +177,12 @@ impl TextRasterizer {
 
         // 2. Compute dilated circular outline mask if enabled.
         let outline_mask = if outline_radius > 0.05 {
-            Some(dilate_circle_mask(&glyph_mask, width, height, outline_radius))
+            Some(dilate_circle_mask(
+                &glyph_mask,
+                width,
+                height,
+                outline_radius,
+            ))
         } else {
             None
         };

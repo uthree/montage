@@ -91,6 +91,9 @@ mod tests {
     fn formats_smpte_timecode() {
         assert_eq!(format_timecode(0, FrameRate::FPS_30), "00:00:00:00");
         assert_eq!(format_timecode(30, FrameRate::FPS_30), "00:00:01:00");
-        assert_eq!(format_timecode(3661 * 30 + 15, FrameRate::FPS_30), "01:01:01:15");
+        assert_eq!(
+            format_timecode(3661 * 30 + 15, FrameRate::FPS_30),
+            "01:01:01:15"
+        );
     }
 }

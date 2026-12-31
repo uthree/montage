@@ -20,8 +20,8 @@ use atelier::{
 };
 use atelier_bridge::{
     BridgeErrorCode, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
-    LoopbackServerConfig, PresenceTracker, find_mcp_binary, open_url,
-    prepare_interactive_launch, spawn_t3_code_thread,
+    LoopbackServerConfig, PresenceTracker, find_mcp_binary, open_url, prepare_interactive_launch,
+    spawn_t3_code_thread,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -39,8 +39,8 @@ use montage_i18n::{Key, Language, messages, t};
 use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command};
 use montage_session::{
     AppSettings, AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine,
-    Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor,
-    list_voicevox_speakers, synthesize_and_place_dialogue,
+    Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor, list_voicevox_speakers,
+    synthesize_and_place_dialogue,
 };
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
@@ -240,7 +240,10 @@ impl MontageApp {
         let status_message = if renderer.ffmpeg_paths().is_some() {
             "Ready (ffmpeg detected)".to_string()
         } else {
-            format!("Ready (ffmpeg not found — install via `{}`)", install_command())
+            format!(
+                "Ready (ffmpeg not found — install via `{}`)",
+                install_command()
+            )
         };
 
         let text_input = cx.new(TextInput::new);
@@ -252,32 +255,33 @@ impl MontageApp {
             text_input.update(cx, |input, cx| input.set_text(initial_text, cx));
         }
         let text_input_clip_id = session.selected_clip_id().cloned();
-        let _text_sub = cx.subscribe(
-            &text_input,
-            |this, input, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Changed | TextInputEvent::Submit => {
-                    let new_text = input.read(cx).text().to_string();
-                    this.adjust_selected_clip(
-                        |c| {
-                            if let ClipSource::Text(mut t) = c.source.clone() {
-                                t.text = new_text;
-                                EditCommand::UpdateClipText {
-                                    clip_id: c.id.clone(),
-                                    text: t,
+        let _text_sub =
+            cx.subscribe(
+                &text_input,
+                |this, input, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Changed | TextInputEvent::Submit => {
+                        let new_text = input.read(cx).text().to_string();
+                        this.adjust_selected_clip(
+                            |c| {
+                                if let ClipSource::Text(mut t) = c.source.clone() {
+                                    t.text = new_text;
+                                    EditCommand::UpdateClipText {
+                                        clip_id: c.id.clone(),
+                                        text: t,
+                                    }
+                                } else {
+                                    EditCommand::UpdateClipTransform {
+                                        clip_id: c.id.clone(),
+                                        transform: c.transform,
+                                    }
                                 }
-                            } else {
-                                EditCommand::UpdateClipTransform {
-                                    clip_id: c.id.clone(),
-                                    transform: c.transform,
-                                }
-                            }
-                        },
-                        cx,
-                    );
-                }
-                _ => {}
-            },
-        );
+                            },
+                            cx,
+                        );
+                    }
+                    _ => {}
+                },
+            );
 
         let dialogue_input = cx.new(TextInput::new);
         let _dialogue_sub = cx.subscribe(
@@ -408,8 +412,13 @@ impl MontageApp {
                     client_id,
                     client_name,
                 } => {
-                    self.presence
-                        .heartbeat(client_id, Some(client_name), None, None, Instant::now());
+                    self.presence.heartbeat(
+                        client_id,
+                        Some(client_name),
+                        None,
+                        None,
+                        Instant::now(),
+                    );
                     LiveResponse::Ack
                 }
                 LiveRequest::Disconnect { client_id } => {
@@ -424,8 +433,7 @@ impl MontageApp {
                 } => {
                     let now = Instant::now();
                     if let Some(cid) = client_id {
-                        self.presence
-                            .heartbeat(cid, client_name, None, None, now);
+                        self.presence.heartbeat(cid, client_name, None, None, now);
                     }
                     self.presence.record_tool_activity(None, now);
                     match dispatch_tool(&mut self.session, &mut self.renderer, &tool, arguments) {
@@ -480,9 +488,7 @@ impl MontageApp {
             &mut self.renderer,
             self.session.project(),
             frame,
-            transform_override
-                .as_ref()
-                .map(|(id, t)| (id, *t)),
+            transform_override.as_ref().map(|(id, t)| (id, *t)),
         );
         self.set_preview_image(next);
         self.preview_frame_cached = Some(frame);
@@ -1282,7 +1288,11 @@ impl MontageApp {
         cx.notify();
     }
 
-    fn action_add_asset_to_timeline(&mut self, asset_id: montage_core::AssetId, cx: &mut Context<Self>) {
+    fn action_add_asset_to_timeline(
+        &mut self,
+        asset_id: montage_core::AssetId,
+        cx: &mut Context<Self>,
+    ) {
         let Some(asset) = self.session.project().asset(&asset_id).cloned() else {
             return;
         };
@@ -1337,7 +1347,10 @@ impl MontageApp {
     }
 
     fn action_split_clip_at(&mut self, clip_id: ClipId, at_frame: u64, cx: &mut Context<Self>) {
-        match self.session.apply(EditCommand::SplitClip { clip_id, at_frame }) {
+        match self
+            .session
+            .apply(EditCommand::SplitClip { clip_id, at_frame })
+        {
             Ok(_) => {
                 self.refresh_preview(true);
                 self.status_message = format!("Split clip at frame {at_frame}");
@@ -1504,7 +1517,10 @@ impl MontageApp {
             cx,
             async move {
                 rfd::AsyncFileDialog::new()
-                    .add_filter("Portrait (PSD / Image)", &["psd", "png", "webp", "jpg", "jpeg"])
+                    .add_filter(
+                        "Portrait (PSD / Image)",
+                        &["psd", "png", "webp", "jpg", "jpeg"],
+                    )
                     .pick_file()
                     .await
             },
@@ -1639,7 +1655,11 @@ impl MontageApp {
     }
 
     fn action_delete_clip(&mut self, clip_id: ClipId, cx: &mut Context<Self>) {
-        if self.session.apply(EditCommand::DeleteClip { clip_id }).is_ok() {
+        if self
+            .session
+            .apply(EditCommand::DeleteClip { clip_id })
+            .is_ok()
+        {
             self.refresh_preview(true);
             self.status_message = "Deleted clip".into();
         }
@@ -2013,8 +2033,8 @@ impl MontageApp {
             } => {
                 if current_start != original_start || current_duration != original_duration {
                     let delta = current_start as i64 - original_start as i64;
-                    let new_source_in = original_source_in
-                        .map(|s| (s as i64 + delta).max(0) as u64);
+                    let new_source_in =
+                        original_source_in.map(|s| (s as i64 + delta).max(0) as u64);
                     if self
                         .session
                         .apply(EditCommand::TrimClip {
@@ -2248,7 +2268,8 @@ impl MontageApp {
             } else {
                 -delta.1
             };
-            let delta_units = f64::from(dx) / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
+            let delta_units =
+                f64::from(dx) / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
             self.timeline_axis.scroll_units =
                 (self.timeline_axis.scroll_units + delta_units).max(0.0);
         }
@@ -2502,9 +2523,7 @@ impl MontageApp {
         let query = self.palette_input.read(cx).text().to_string();
         let query_empty = query.is_empty();
         let found = palette::matches(&entries, &query);
-        let selected = self
-            .palette_selected
-            .min(found.len().saturating_sub(1));
+        let selected = self.palette_selected.min(found.len().saturating_sub(1));
         let window = palette::visible_window(found.len(), selected, VISIBLE_ROWS);
 
         let rows: Vec<gpui::AnyElement> = found[window.clone()]
@@ -2967,22 +2986,19 @@ impl MontageApp {
                             })),
                     )
                     .child(
-                        Button::new(
-                            "btn-play",
-                            if self.playing { "Pause" } else { "Play" },
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Small)
-                        .icon(if self.playing {
-                            IconName::Pause
-                        } else {
-                            IconName::Play
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.playing;
-                            this.set_playing(next);
-                            cx.notify();
-                        })),
+                        Button::new("btn-play", if self.playing { "Pause" } else { "Play" })
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Small)
+                            .icon(if self.playing {
+                                IconName::Pause
+                            } else {
+                                IconName::Play
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = !this.playing;
+                                this.set_playing(next);
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("btn-next-frame", ">")
@@ -3065,7 +3081,15 @@ impl MontageApp {
             .flex_col()
             .gap(px(8.))
             .child(tabs)
-            .child(div().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).overflow_hidden().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(body),
+            )
     }
 
     fn sync_text_input(&mut self, cx: &mut Context<Self>) {
@@ -3079,7 +3103,8 @@ impl MontageApp {
             && let ClipSource::Text(ref overlay) = clip.source
         {
             let text = overlay.text.clone();
-            self.text_input.update(cx, |input, cx| input.set_text(text, cx));
+            self.text_input
+                .update(cx, |input, cx| input.set_text(text, cx));
         }
     }
 
@@ -3383,7 +3408,8 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| {
                                         let mut fx = c.effects;
-                                        fx.chroma_key = Some(montage_core::ChromaKey::green_screen());
+                                        fx.chroma_key =
+                                            Some(montage_core::ChromaKey::green_screen());
                                         EditCommand::UpdateClipEffects {
                                             clip_id: c.id.clone(),
                                             effects: fx,
@@ -3401,7 +3427,8 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| {
                                         let mut fx = c.effects;
-                                        fx.chroma_key = Some(montage_core::ChromaKey::blue_screen());
+                                        fx.chroma_key =
+                                            Some(montage_core::ChromaKey::blue_screen());
                                         EditCommand::UpdateClipEffects {
                                             clip_id: c.id.clone(),
                                             effects: fx,
@@ -3418,34 +3445,36 @@ impl MontageApp {
                     .flex()
                     .flex_wrap()
                     .gap(px(4.))
-                    .children([
-                        ("spd-05", "0.5x", 0.5_f32),
-                        ("spd-10", "1x", 1.0_f32),
-                        ("spd-15", "1.5x", 1.5_f32),
-                        ("spd-20", "2x", 2.0_f32),
-                        ("spd-40", "4x", 4.0_f32),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, spd)| {
-                        let active = (clip.speed - spd).abs() < 0.05;
-                        Button::new(id, label)
-                            .size(ControlSize::Small)
-                            .variant(if active {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.adjust_selected_clip(
-                                    |c| EditCommand::UpdateClipSpeed {
-                                        clip_id: c.id.clone(),
-                                        speed: spd,
-                                        adjust_duration: true,
-                                    },
-                                    cx,
-                                );
-                            }))
-                    }))
+                    .children(
+                        [
+                            ("spd-05", "0.5x", 0.5_f32),
+                            ("spd-10", "1x", 1.0_f32),
+                            ("spd-15", "1.5x", 1.5_f32),
+                            ("spd-20", "2x", 2.0_f32),
+                            ("spd-40", "4x", 4.0_f32),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, spd)| {
+                            let active = (clip.speed - spd).abs() < 0.05;
+                            Button::new(id, label)
+                                .size(ControlSize::Small)
+                                .variant(if active {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.adjust_selected_clip(
+                                        |c| EditCommand::UpdateClipSpeed {
+                                            clip_id: c.id.clone(),
+                                            speed: spd,
+                                            adjust_duration: true,
+                                        },
+                                        cx,
+                                    );
+                                }))
+                        }),
+                    )
                     .child(
                         Button::new("btn-freeze-frame", "Freeze 2s")
                             .size(ControlSize::Small)
@@ -3508,7 +3537,9 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| EditCommand::UpdateClipAnimation {
                                         clip_id: c.id.clone(),
-                                        animation: montage_core::ClipAnimation::slide_up_in(15, 48.0),
+                                        animation: montage_core::ClipAnimation::slide_up_in(
+                                            15, 48.0,
+                                        ),
                                     },
                                     cx,
                                 );
@@ -3804,7 +3835,12 @@ impl MontageApp {
         let portrait_info = characters
             .get(selected_idx)
             .and_then(|c| c.portrait_path.as_ref())
-            .map(|p| format!("Portrait: {}", p.file_name().unwrap_or_default().to_string_lossy()))
+            .map(|p| {
+                format!(
+                    "Portrait: {}",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                )
+            })
             .unwrap_or_else(|| "Portrait: None".into());
 
         div()
@@ -4064,7 +4100,9 @@ impl MontageApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .disabled(self.session.selected_clip_id().is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.action_delete_selected(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.action_delete_selected(cx)),
+                            ),
                     ),
             )
             .child(
@@ -4310,11 +4348,7 @@ impl MontageApp {
                             for peak in peaks {
                                 let bar_h = (peak * 28.0).clamp(2.0, 28.0);
                                 row = row.child(
-                                    div()
-                                        .flex_1()
-                                        .h(px(bar_h))
-                                        .rounded(px(1.))
-                                        .bg(bar_color),
+                                    div().flex_1().h(px(bar_h)).rounded(px(1.)).bg(bar_color),
                                 );
                             }
                             row
@@ -4591,13 +4625,14 @@ impl MontageApp {
             )
             .separator()
             .item(
-                MenuItem::new("ctx-jump-start", self.tr(Key::TimelineJumpToStart))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                MenuItem::new("ctx-jump-start", self.tr(Key::TimelineJumpToStart)).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.set_playing(false);
                         this.session.seek(clip_start);
                         this.refresh_preview(false);
                         cx.notify();
-                    })),
+                    }),
+                ),
             )
             .item(
                 MenuItem::new("ctx-show-inspector", self.tr(Key::TimelineShowInInspector))
