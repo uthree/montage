@@ -3871,6 +3871,7 @@ dependencies = [
  "montage-toolbox",
  "rfd",
  "smallvec",
+ "tempfile",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 
 mod app;
 mod app_menu;
+mod drop_import;
 mod export_dialog;
 mod keymap;
 mod palette;

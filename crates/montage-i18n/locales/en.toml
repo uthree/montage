@@ -27,6 +27,17 @@ dialogue = "Dialogue"
 agent = "Agent"
 timeline = "Timeline"
 
+[media]
+empty_title = "No media imported"
+empty_description = "Drop video, image, audio, or subtitle files here, or use Import Media."
+drop_library_title = "Drop files to add to Media Library"
+drop_timeline_title = "Drop files to add to Timeline"
+drop_supported_hint = "Video, image, audio, and subtitle (.srt / .vtt) files"
+drop_unsupported_title = "Unsupported file type"
+drop_unsupported_hint = "Drop video, image, audio, or subtitle (.srt / .vtt) files."
+drop_importing = "Importing {count} file(s)..."
+drop_no_supported = "No supported media files found in dropped items."
+
 [timeline]
 add_video_track = "Add Video Track"
 add_audio_track = "Add Audio Track"

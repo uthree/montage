@@ -1,6 +1,7 @@
 //! Root desktop view for Montage, built on Atelier's Glass design language.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
@@ -25,10 +26,11 @@ use atelier_bridge::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Bounds, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement,
-    Styled, StyledImage, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, img, px,
+    AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, ImageSource,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
+    SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBounds,
+    WindowHandle, WindowOptions, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
@@ -36,7 +38,7 @@ use montage_core::{
     TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
 };
 use montage_i18n::{Key, Language, messages, t};
-use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command};
+use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command, probe_media};
 use montage_session::{
     AppSettings, AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine,
     Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor, list_voicevox_speakers,
@@ -51,6 +53,9 @@ use smallvec::smallvec;
 use crate::app_menu::{
     AppMenuAction, AppMenuState, MenuRow, MenuSection, MenuTitleBounds, OpenAppMenu,
     build_sections, render_app_menu, render_titlebar_menus, stepped_row, stepped_section,
+};
+use crate::drop_import::{
+    DropTarget, collect_droppable_paths, dedup_key, has_any_droppable_candidate,
 };
 use crate::export_dialog::{
     ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
@@ -127,6 +132,12 @@ struct ClipContextMenuState {
     click_frame: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExternalDragState {
+    target: DropTarget,
+    has_supported: bool,
+}
+
 /// Main Montage desktop workspace view.
 pub struct MontageApp {
     session: Session,
@@ -147,6 +158,7 @@ pub struct MontageApp {
     ruler_origin_x: Rc<Cell<Pixels>>,
     preview_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     drag: Option<TimelineDrag>,
+    external_drag: Option<ExternalDragState>,
     app_menu: Option<OpenAppMenu>,
     menu_title_bounds: MenuTitleBounds,
     clip_context_menu: Option<ClipContextMenuState>,
@@ -346,6 +358,7 @@ impl MontageApp {
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
             preview_bounds: Rc::new(Cell::new(gpui::Bounds::default())),
             drag: None,
+            external_drag: None,
             app_menu: None,
             menu_title_bounds: MenuTitleBounds::default(),
             clip_context_menu: None,
@@ -1230,6 +1243,239 @@ impl MontageApp {
         );
     }
 
+    fn update_external_drag_hover(
+        &mut self,
+        has_supported: bool,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let next = ExternalDragState {
+            target,
+            has_supported,
+        };
+        if self.external_drag != Some(next) {
+            self.external_drag = Some(next);
+            cx.notify();
+        }
+    }
+
+    fn handle_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.external_drag = None;
+        let collected = collect_droppable_paths(paths.paths());
+        if !collected.has_supported() {
+            self.status_message = self.tr(Key::MediaDropNoSupported).to_string();
+            cx.notify();
+            return;
+        }
+
+        // Map already-imported asset paths so we avoid creating duplicate library entries.
+        let existing_by_path: HashMap<PathBuf, montage_core::AssetId> = self
+            .session
+            .project()
+            .assets
+            .iter()
+            .map(|a| (dedup_key(&a.path), a.id.clone()))
+            .collect();
+
+        enum PlannedMedia {
+            Existing(montage_core::AssetId),
+            Probe(PathBuf),
+        }
+
+        let mut planned = Vec::with_capacity(collected.media_paths.len());
+        let mut to_probe = Vec::new();
+        for path in collected.media_paths {
+            let key = dedup_key(&path);
+            if let Some(asset_id) = existing_by_path.get(&key) {
+                planned.push(PlannedMedia::Existing(asset_id.clone()));
+            } else {
+                to_probe.push(path.clone());
+                planned.push(PlannedMedia::Probe(path));
+            }
+        }
+
+        let subtitle_paths = collected.subtitle_paths;
+        let unsupported_count = collected.unsupported_count;
+        let ffmpeg_paths = self.renderer.ffmpeg_paths().cloned();
+
+        let total_work = to_probe.len() + subtitle_paths.len();
+        if total_work > 0 {
+            self.status_message = messages::media_drop_importing(self.language, total_work);
+            cx.notify();
+        }
+
+        cx.spawn(async move |this, cx| {
+            let probed_results = cx
+                .background_executor()
+                .spawn(async move {
+                    to_probe
+                        .into_iter()
+                        .map(|path| {
+                            let res = probe_media(ffmpeg_paths.as_ref(), &path)
+                                .map_err(|e| e.to_string());
+                            (path, res)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let mut probed_map: HashMap<PathBuf, Result<montage_core::MediaAsset, String>> =
+                    probed_results.into_iter().collect();
+
+                let mut imported_count = 0usize;
+                let mut placed_count = 0usize;
+                let mut duplicate_count = 0usize;
+                let mut subtitle_cues_count = 0usize;
+                let mut failed_count = 0usize;
+                let mut last_error: Option<String> = None;
+                let mut last_imported_name: Option<String> = None;
+
+                let mut next_video_frame = this.session.playhead_frame();
+                let mut next_audio_frame = this.session.playhead_frame();
+
+                for item in planned {
+                    let asset_id = match item {
+                        PlannedMedia::Existing(id) => {
+                            duplicate_count += 1;
+                            Some(id)
+                        }
+                        PlannedMedia::Probe(path) => match probed_map.remove(&path) {
+                            Some(Ok(asset)) => {
+                                let key = dedup_key(&asset.path);
+                                if let Some(existing_id) = this
+                                    .session
+                                    .project()
+                                    .assets
+                                    .iter()
+                                    .find(|a| dedup_key(&a.path) == key)
+                                    .map(|a| a.id.clone())
+                                {
+                                    duplicate_count += 1;
+                                    Some(existing_id)
+                                } else {
+                                    let id = asset.id.clone();
+                                    let name = asset.name.clone();
+                                    match this.session.apply(EditCommand::ImportAsset { asset }) {
+                                        Ok(_) => {
+                                            imported_count += 1;
+                                            last_imported_name = Some(name);
+                                            Some(id)
+                                        }
+                                        Err(e) => {
+                                            failed_count += 1;
+                                            last_error = Some(e.to_string());
+                                            None
+                                        }
+                                    }
+                                }
+                            }
+                            Some(Err(err)) => {
+                                failed_count += 1;
+                                last_error = Some(err);
+                                None
+                            }
+                            None => None,
+                        },
+                    };
+
+                    if target == DropTarget::Timeline
+                        && let Some(asset_id) = asset_id
+                        && let Some(asset) = this.session.project().asset(&asset_id).cloned()
+                    {
+                        let start_frame = if asset.kind == montage_core::MediaKind::Audio {
+                            next_audio_frame
+                        } else {
+                            next_video_frame
+                        };
+                        if let Some(duration_frames) =
+                            this.place_asset_on_timeline_at(asset_id, start_frame)
+                        {
+                            placed_count += 1;
+                            if asset.kind == montage_core::MediaKind::Audio {
+                                next_audio_frame = start_frame.saturating_add(duration_frames);
+                            } else {
+                                next_video_frame = start_frame.saturating_add(duration_frames);
+                            }
+                        }
+                    }
+                }
+
+                for sub_path in subtitle_paths {
+                    match montage_session::load_subtitle_file(&sub_path) {
+                        Ok(cues) => match montage_session::place_subtitle_cues(
+                            &mut this.session,
+                            &cues,
+                            None,
+                            52.0,
+                            None,
+                            0.0,
+                        ) {
+                            Ok((_tid, ids)) => {
+                                subtitle_cues_count += ids.len();
+                            }
+                            Err(e) => {
+                                failed_count += 1;
+                                last_error = Some(e.to_string());
+                            }
+                        },
+                        Err(e) => {
+                            failed_count += 1;
+                            last_error = Some(e.to_string());
+                        }
+                    }
+                }
+
+                if placed_count > 0 || subtitle_cues_count > 0 {
+                    this.refresh_preview(true);
+                }
+
+                let mut parts: Vec<String> = Vec::new();
+                if imported_count == 1
+                    && placed_count == 0
+                    && subtitle_cues_count == 0
+                    && let Some(name) = last_imported_name
+                {
+                    parts.push(format!("Imported {name}"));
+                } else {
+                    if imported_count > 0 {
+                        parts.push(format!("Imported {imported_count} media file(s)"));
+                    }
+                    if placed_count > 0 {
+                        parts.push(format!("placed {placed_count} clip(s) on timeline"));
+                    }
+                    if subtitle_cues_count > 0 {
+                        parts.push(format!("imported {subtitle_cues_count} subtitle(s)"));
+                    }
+                }
+                if duplicate_count > 0 && imported_count == 0 && placed_count == 0 {
+                    parts.push(format!("{duplicate_count} already in library"));
+                }
+                if unsupported_count > 0 {
+                    parts.push(format!("{unsupported_count} unsupported skipped"));
+                }
+                if failed_count > 0 {
+                    if let Some(err) = last_error {
+                        parts.push(format!("{failed_count} failed ({err})"));
+                    } else {
+                        parts.push(format!("{failed_count} failed"));
+                    }
+                }
+
+                if !parts.is_empty() {
+                    this.status_message = parts.join(" · ");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn poll_export_job(&mut self) -> bool {
         let Some(job) = self.export_job.as_ref() else {
             return false;
@@ -1496,29 +1742,24 @@ impl MontageApp {
         cx.notify();
     }
 
-    fn action_add_asset_to_timeline(
+    fn place_asset_on_timeline_at(
         &mut self,
         asset_id: montage_core::AssetId,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(asset) = self.session.project().asset(&asset_id).cloned() else {
-            return;
-        };
+        start_frame: u64,
+    ) -> Option<u64> {
+        let asset = self.session.project().asset(&asset_id)?.clone();
         let target_kind = if asset.kind == montage_core::MediaKind::Audio {
             TrackKind::Audio
         } else {
             TrackKind::Video
         };
-        let Some(track_id) = self
+        let track_id = self
             .session
             .project()
             .tracks
             .iter()
             .find(|t| t.kind == target_kind)
-            .map(|t| t.id.clone())
-        else {
-            return;
-        };
+            .map(|t| t.id.clone())?;
 
         let fps = self.session.project().canvas.fps;
         let duration_frames = secs_to_frames(asset.duration_secs, fps).max(1);
@@ -1529,7 +1770,7 @@ impl MontageApp {
                 asset_id,
                 source_in_frame: 0,
             },
-            start_frame: self.session.playhead_frame(),
+            start_frame,
             duration_frames,
             transform: Transform2D::default(),
             color: ColorGrade::default(),
@@ -1548,8 +1789,31 @@ impl MontageApp {
             .is_ok()
         {
             self.session.select_clip(Some(cid));
+            Some(duration_frames)
+        } else {
+            None
+        }
+    }
+
+    fn action_add_asset_to_timeline(
+        &mut self,
+        asset_id: montage_core::AssetId,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .session
+            .project()
+            .asset(&asset_id)
+            .map(|a| a.name.clone());
+        let start_frame = self.session.playhead_frame();
+        if self
+            .place_asset_on_timeline_at(asset_id, start_frame)
+            .is_some()
+        {
             self.refresh_preview(true);
-            self.status_message = format!("Placed {}", asset.name);
+            if let Some(name) = name {
+                self.status_message = format!("Placed {name}");
+            }
         }
         cx.notify();
     }
@@ -2645,11 +2909,21 @@ impl Render for MontageApp {
             .text_color(theme.colors.text)
             .child(
                 div()
+                    .id("montage-workspace-root")
                     .relative()
                     .size_full()
                     .flex()
                     .flex_col()
                     .track_focus(&self.root_focus)
+                    .on_drag_move::<ExternalPaths>(cx.listener(
+                        |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                            let has_supported = has_any_droppable_candidate(event.drag(cx).paths());
+                            this.update_external_drag_hover(has_supported, DropTarget::Library, cx);
+                        },
+                    ))
+                    .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.handle_external_drop(paths, DropTarget::Library, cx);
+                    }))
                     .on_key_down(cx.listener(|this, event, window, cx| {
                         this.handle_key_down(event, window, cx);
                     }))
@@ -2689,12 +2963,75 @@ impl Render for MontageApp {
                     .when_some(render_app_menu(self, window, cx), |el, menu| el.child(menu))
                     .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
                     .when_some(export_dialog, |el, dialog| el.child(dialog))
-                    .when_some(self.render_palette(cx), |el, palette| el.child(palette)),
+                    .when_some(self.render_palette(cx), |el, palette| el.child(palette))
+                    .when_some(self.render_drop_overlay(cx), |el, overlay| {
+                        el.child(overlay)
+                    }),
             )
     }
 }
 
 impl MontageApp {
+    /// Renders a non-blocking Glass overlay while external files are dragged over the window.
+    fn render_drop_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let drag = self.external_drag?;
+        let theme = cx.theme().clone();
+        let (title, subtitle, border_color, icon_color) = if !drag.has_supported {
+            (
+                self.tr(Key::MediaDropUnsupportedTitle),
+                self.tr(Key::MediaDropUnsupportedHint),
+                theme.colors.warning,
+                theme.colors.warning,
+            )
+        } else {
+            let title = match drag.target {
+                DropTarget::Library => self.tr(Key::MediaDropLibraryTitle),
+                DropTarget::Timeline => self.tr(Key::MediaDropTimelineTitle),
+            };
+            (
+                title,
+                self.tr(Key::MediaDropSupportedHint),
+                theme.colors.accent,
+                theme.colors.accent,
+            )
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.colors.background.opacity(0.55))
+                .p(px(24.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .px(px(32.))
+                        .py(px(24.))
+                        .rounded(theme.shape.radius_lg)
+                        .bg(theme.colors.overlay)
+                        .border_2()
+                        .border_color(border_color)
+                        .shadow(theme.elevation.high.clone())
+                        .child(Icon::new(IconName::Folder).size(px(32.)).color(icon_color))
+                        .child(Label::new(title).size(TextSize::Large))
+                        .child(
+                            Label::new(subtitle)
+                                .size(TextSize::Small)
+                                .color(TextColor::Muted),
+                        ),
+                ),
+        )
+    }
     /// Renders the modal command palette overlay above the workspace.
     fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         if !self.palette_open {
@@ -2883,11 +3220,12 @@ impl MontageApp {
 
 impl MontageApp {
     fn render_media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
         let mut list = div().flex().flex_col().gap(px(4.));
         if self.session.project().assets.is_empty() {
             list = list.child(
-                EmptyState::new(IconName::Folder, "No media imported")
-                    .description("Import video, image, or audio files, or add a text/color clip."),
+                EmptyState::new(IconName::Folder, self.tr(Key::MediaEmptyTitle))
+                    .description(self.tr(Key::MediaEmptyDescription)),
             );
         } else {
             for (idx, asset) in self.session.project().assets.iter().enumerate() {
@@ -2904,8 +3242,7 @@ impl MontageApp {
         }
 
         let mut card = Card::new()
-            .w(px(260.))
-            .flex_shrink_0()
+            .w_full()
             .h_full()
             .p(px(12.))
             .flex()
@@ -2953,7 +3290,18 @@ impl MontageApp {
             );
         }
 
-        card.child(div().flex_1().overflow_hidden().child(list))
+        let accent = theme.colors.accent;
+        let accent_wash = theme.colors.accent_wash;
+        div()
+            .id("media-drop-zone")
+            .w(px(260.))
+            .flex_shrink_0()
+            .h_full()
+            .rounded(theme.shape.radius_md)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_1().border_color(accent).bg(accent_wash)
+            })
+            .child(card.child(div().flex_1().overflow_hidden().child(list)))
     }
 
     fn render_preview_panel(&self, tc: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -4681,31 +5029,53 @@ impl MontageApp {
             );
         }
 
-        Card::new()
+        let accent = theme.colors.accent;
+        let accent_wash = theme.colors.accent_wash;
+        div()
+            .id("timeline-drop-zone")
             .h(px(260.))
             .flex_shrink_0()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .on_scroll_wheel(cx.listener(|this, event, _, cx| {
-                this.handle_timeline_wheel(event, cx);
+            .rounded(theme.shape.radius_md)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_1().border_color(accent).bg(accent_wash)
+            })
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        let has_supported = has_any_droppable_candidate(event.drag(cx).paths());
+                        this.update_external_drag_hover(has_supported, DropTarget::Timeline, cx);
+                    }
+                },
+            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_external_drop(paths, DropTarget::Timeline, cx);
             }))
-            .child(toolbar)
             .child(
-                div()
+                Card::new()
+                    .size_full()
+                    .p(px(12.))
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .gap(px(6.))
-                    .child(div().w(px(200.)).flex_shrink_0())
-                    .child(ruler),
-            )
-            .child(
-                div()
-                    .id("tracks-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(tracks_col),
+                    .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                        this.handle_timeline_wheel(event, cx);
+                    }))
+                    .child(toolbar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.))
+                            .child(div().w(px(200.)).flex_shrink_0())
+                            .child(ruler),
+                    )
+                    .child(
+                        div()
+                            .id("tracks-scroll")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(tracks_col),
+                    ),
             )
     }
 
