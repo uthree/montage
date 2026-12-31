@@ -136,8 +136,7 @@ pub fn format_shortcut(spec: &str) -> String {
 
 /// Returns the English `"{group} {label}"` haystack when `language` is not English.
 pub fn english_haystack(language: Language, group: Key, label: &str) -> Option<String> {
-    (language != Language::English)
-        .then(|| format!("{} {}", t(group, Language::English), label))
+    (language != Language::English).then(|| format!("{} {}", t(group, Language::English), label))
 }
 
 struct ActionSpec {
@@ -469,8 +468,7 @@ mod tests {
     #[test]
     fn exact_and_contiguous_matches_outrank_scattered_matches() {
         let save = match_score("save", "File Save").expect("Save matches");
-        let scattered =
-            match_score("save", "Timeline Add Video Track").unwrap_or(i32::MIN);
+        let scattered = match_score("save", "Timeline Add Video Track").unwrap_or(i32::MIN);
         assert!(save > scattered, "{save} vs {scattered}");
 
         let run = match_score("undo", "Edit Undo").expect("Undo matches");
@@ -500,8 +498,14 @@ mod tests {
         }
 
         let first = |q: &str| all[matches(&all, q)[0]].command;
-        assert_eq!(first("light"), PaletteCommand::Appearance(Appearance::Light));
-        assert_eq!(first("日本語"), PaletteCommand::Language(Language::Japanese));
+        assert_eq!(
+            first("light"),
+            PaletteCommand::Appearance(Appearance::Light)
+        );
+        assert_eq!(
+            first("日本語"),
+            PaletteCommand::Language(Language::Japanese)
+        );
     }
 
     #[test]

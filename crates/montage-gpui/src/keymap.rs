@@ -402,10 +402,8 @@ impl Keymap {
             let Some(cmd) = find_command(id) else {
                 return false;
             };
-            let normalized: Vec<String> = keys
-                .iter()
-                .filter_map(|k| normalize_portable(k))
-                .collect();
+            let normalized: Vec<String> =
+                keys.iter().filter_map(|k| normalize_portable(k)).collect();
             *keys = normalized;
             !matches_defaults(cmd, keys)
         });
@@ -601,7 +599,14 @@ mod tests {
             normalize_portable("secondary--").as_deref(),
             Some("secondary--")
         );
-        assert_eq!(format_keystroke_display("secondary--"), if cfg!(target_os = "macos") { "Cmd+-" } else { "Ctrl+-" });
+        assert_eq!(
+            format_keystroke_display("secondary--"),
+            if cfg!(target_os = "macos") {
+                "Cmd+-"
+            } else {
+                "Ctrl+-"
+            }
+        );
         assert_eq!(
             normalize_portable("shift-ctrl-z").as_deref(),
             Some(if cfg!(target_os = "macos") {

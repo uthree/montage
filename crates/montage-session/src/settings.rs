@@ -87,10 +87,7 @@ pub fn write_config_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let _guard = CONFIG_FILE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    staged
-        .persist(path)
-        .map(drop)
-        .map_err(|error| error.error)
+    staged.persist(path).map(drop).map_err(|error| error.error)
 }
 
 /// Light or dark color scheme preference (UI-toolkit-independent).
@@ -302,7 +299,10 @@ mod tests {
         };
         settings.voice.backend = VoiceBackendKind::AivisSpeech;
         settings.voice.endpoint_url = "http://127.0.0.1:10101".into();
-        settings.agent.cli_paths.set("codex", "/usr/local/bin/codex");
+        settings
+            .agent
+            .cli_paths
+            .set("codex", "/usr/local/bin/codex");
         settings.agent.reasoning_effort = ReasoningEffort::High;
         settings
             .keymap

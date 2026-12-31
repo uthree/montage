@@ -1,0 +1,197 @@
+name: CI
+
+# Two depths. A pull request runs the whole of macOS, the UI-free backend on Linux, and Clippy on
+# Windows: what a change is likeliest to break, in the time it takes the slowest of those to
+# finish. A push to main and a manual dispatch run everything, Windows tests included. Dispatch
+# the workflow on a branch to run the full set before merging something Windows-specific.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Warnings are the point of running this at all.
+  RUSTFLAGS: -D warnings
+
+# A pull request only needs its newest push checked, so older runs are cancelled. A push to a
+# branch keeps its own run per commit so every commit on main has an uninterrupted record.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  design-adoption:
+    name: Check Atelier adoption
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check design-language adoption
+        run: bash tools/check-design-adoption.sh crates/montage-gpui/src
+
+  # The whole workspace, on macOS.
+  #
+  # gpui is built with `runtime_shaders`, so this needs no Xcode beyond the Command Line Tools
+  # that every macOS runner already has.
+  macos:
+    name: Test on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      # No line tables in CI builds: see the file for why. Before the cache step, because the
+      # profile is part of what the cached dependencies were built with. The macOS image has no
+      # Cargo home until something creates it.
+      - name: Drop debug information
+        shell: bash
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
+
+      # Keep dependency artifacts, pruning workspace binaries and incremental state. The action
+      # keys by rustc, manifests, Cargo configuration and compiler environment automatically; the
+      # prefix names the profile above, which it would not otherwise notice in Cargo's home
+      # configuration, so a cache built with line tables is never restored into a build without.
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v2-no-debuginfo
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked
+
+      # `--tests` builds and runs every unit and integration test without linking unused examples;
+      # Clippy's `--all-targets` above already type-checks all targets. Doctests are
+      # platform-independent, so they run here only, as their own step.
+      - name: Test
+        run: cargo test --workspace --tests --locked --timings
+
+      - name: Doctests
+        run: cargo test --workspace --doc --locked
+
+      # `RUSTDOCFLAGS` rather than `RUSTFLAGS`: rustdoc does not read the latter, so the
+      # workspace-wide `-D warnings` above does not reach it.
+      - name: Document
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+      - name: Upload build timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings-${{ runner.os }}-${{ runner.arch }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The whole workspace again, on Windows.
+  #
+  # On a pull request it runs Clippy only so every `cfg!` arm compiles and is linted without
+  # blocking merges on the slowest runner. Full tests run on main and manual dispatch.
+  windows:
+    name: ${{ github.event_name == 'pull_request' && 'Lint on Windows' || 'Test on Windows' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      - name: Drop debug information
+        shell: bash
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v2-no-debuginfo
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Lint the Windows build
+        run: cargo clippy --workspace --all-targets --locked
+
+      # No audio device and no GPU on the runner; every test that needs either checks first and
+      # skips. What this exercises is every Windows-specific `cfg!` arm — key bindings, icon
+      # embedding, ffmpeg discovery and process handling.
+      - name: Test the Windows build
+        if: github.event_name != 'pull_request'
+        run: cargo test --workspace --tests --locked --timings
+
+      - name: Upload build timings
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings-${{ runner.os }}-${{ runner.arch }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Everything except the gpui frontend, on a platform with no Apple frameworks at all.
+  #
+  # This enforces the layering rule in `doc/architecture.md`: nothing below `montage-session`
+  # depends on a UI toolkit, and building the backend, CLI and MCP server on Linux verifies that
+  # continuously.
+  linux:
+    name: Backend without a UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      # cpal builds against ALSA on Linux; ffmpeg enables the system-ffmpeg encoding tests in
+      # `montage-media`. wgpu loads its backends at run time.
+      - name: Install Linux development headers and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libasound2-dev ffmpeg
+
+      - name: Drop debug information
+        shell: bash
+        run: |
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home"
+          cat .github/ci-cargo-config.toml >> "$cargo_home/config.toml"
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v2-no-debuginfo
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+      - name: Lint
+        run: cargo clippy --workspace --exclude montage-gpui --all-targets --locked
+
+      # The runner has no audio device and no GPU. Every test that needs either checks first and
+      # skips, while core, media (with ffmpeg), audio mixdown, io, i18n, session, toolbox, cli
+      # and mcp all run in full.
+      - name: Test
+        run: cargo test --workspace --exclude montage-gpui --tests --locked --timings
+
+      - name: Upload build timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-timings-${{ runner.os }}-${{ runner.arch }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
