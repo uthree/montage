@@ -21,6 +21,17 @@ dialogue = "セリフ"
 agent = "エージェント"
 timeline = "タイムライン"
 
+[media]
+empty_title = "メディアがまだありません"
+empty_description = "動画・画像・音声・字幕ファイルをここにドラッグ＆ドロップするか、「メディアを読み込む」から追加します。"
+drop_library_title = "ドロップしてメディアライブラリに追加"
+drop_timeline_title = "ドロップしてタイムラインに追加"
+drop_supported_hint = "動画・画像・音声・字幕（.srt / .vtt）に対応"
+drop_unsupported_title = "対応していないファイル形式です"
+drop_unsupported_hint = "動画・画像・音声・字幕（.srt / .vtt）ファイルをドロップしてください。"
+drop_importing = "{count} 件の素材を読み込み中..."
+drop_no_supported = "ドロップされたファイルの中に素材として使えるファイルがありませんでした。"
+
 [timeline]
 add_video_track = "ビデオトラック追加"
 add_audio_track = "オーディオトラック追加"

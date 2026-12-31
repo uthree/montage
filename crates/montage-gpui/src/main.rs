@@ -1,6 +1,7 @@
 //! GPUI + Atelier desktop frontend for Montage.
 
 mod app;
+mod drop_import;
 mod export_dialog;
 mod keymap;
 mod palette;
