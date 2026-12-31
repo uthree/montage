@@ -116,6 +116,7 @@ pub struct MontageApp {
     appearance: Appearance,
     playing: bool,
     preview_image: Option<Arc<RenderImage>>,
+    stale_preview_images: Vec<Arc<RenderImage>>,
     preview_frame_cached: Option<u64>,
     timeline_axis: TimeAxis,
     ruler_origin_x: Rc<Cell<Pixels>>,
@@ -194,7 +195,8 @@ impl MontageApp {
         .ok();
 
         let initial_frame = session.playhead_frame();
-        let preview_image = render_preview_image(&mut renderer, session.project(), initial_frame);
+        let preview_image =
+            render_preview_image(&mut renderer, session.project(), initial_frame, None);
         let status_message = if renderer.ffmpeg_paths().is_some() {
             "Ready (ffmpeg detected)".to_string()
         } else {
@@ -256,6 +258,7 @@ impl MontageApp {
             appearance: Appearance::Dark,
             playing: false,
             preview_image,
+            stale_preview_images: Vec::new(),
             preview_frame_cached: Some(initial_frame),
             timeline_axis: TimeAxis::new(80.0),
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
@@ -366,6 +369,45 @@ impl MontageApp {
         handled
     }
 
+    fn active_canvas_transform_override(&self) -> Option<(&ClipId, Transform2D)> {
+        match &self.drag {
+            Some(TimelineDrag::MoveCanvasClip {
+                clip_id,
+                current_transform,
+                ..
+            })
+            | Some(TimelineDrag::ScaleCanvasClip {
+                clip_id,
+                current_transform,
+                ..
+            }) => Some((clip_id, *current_transform)),
+            _ => None,
+        }
+    }
+
+    fn set_preview_image(&mut self, next: Option<Arc<RenderImage>>) {
+        if let Some(prev) = std::mem::replace(&mut self.preview_image, next) {
+            self.stale_preview_images.push(prev);
+        }
+    }
+
+    fn refresh_preview_live(&mut self) {
+        let frame = self.session.playhead_frame();
+        let transform_override = self
+            .active_canvas_transform_override()
+            .map(|(id, t)| (id.clone(), t));
+        let next = render_preview_image(
+            &mut self.renderer,
+            self.session.project(),
+            frame,
+            transform_override
+                .as_ref()
+                .map(|(id, t)| (id, *t)),
+        );
+        self.set_preview_image(next);
+        self.preview_frame_cached = Some(frame);
+    }
+
     fn refresh_preview(&mut self, force: bool) {
         if force {
             self.renderer.ensure_waveforms(self.session.project());
@@ -377,8 +419,7 @@ impl MontageApp {
         if !force && self.preview_frame_cached == Some(frame) {
             return;
         }
-        self.preview_image = render_preview_image(&mut self.renderer, self.session.project(), frame);
-        self.preview_frame_cached = Some(frame);
+        self.refresh_preview_live();
     }
 
     fn set_playing(&mut self, playing: bool) {
@@ -1240,7 +1281,7 @@ impl MontageApp {
                 original_transform,
                 anchor_x,
                 anchor_y,
-                ..
+                current_transform: prev_transform,
             } => {
                 let bounds = self.preview_bounds.get();
                 let canvas = &self.session.project().canvas;
@@ -1262,13 +1303,16 @@ impl MontageApp {
                     anchor_y,
                     current_transform: next,
                 });
+                if next != prev_transform {
+                    self.refresh_preview_live();
+                }
             }
             TimelineDrag::ScaleCanvasClip {
                 clip_id,
                 original_transform,
                 anchor_x,
                 anchor_y,
-                ..
+                current_transform: prev_transform,
             } => {
                 let dx = f32::from(event.position.x - anchor_x);
                 let dy = f32::from(event.position.y - anchor_y);
@@ -1284,6 +1328,9 @@ impl MontageApp {
                     anchor_y,
                     current_transform: next,
                 });
+                if next != prev_transform {
+                    self.refresh_preview_live();
+                }
             }
         }
         cx.notify();
@@ -1386,22 +1433,23 @@ impl MontageApp {
                 current_transform,
                 ..
             } => {
-                if current_transform != original_transform
-                    && self
+                if current_transform != original_transform {
+                    if self
                         .session
                         .apply(EditCommand::UpdateClipTransform {
                             clip_id,
                             transform: current_transform,
                         })
                         .is_ok()
-                {
+                    {
+                        self.status_message = format!(
+                            "Transform: X={:.0}, Y={:.0}, Scale={:.0}%",
+                            current_transform.x,
+                            current_transform.y,
+                            current_transform.scale_x * 100.0
+                        );
+                    }
                     self.refresh_preview(true);
-                    self.status_message = format!(
-                        "Transform: X={:.0}, Y={:.0}, Scale={:.0}%",
-                        current_transform.x,
-                        current_transform.y,
-                        current_transform.scale_x * 100.0
-                    );
                 }
             }
         }
@@ -1553,7 +1601,10 @@ impl MontageApp {
 }
 
 impl Render for MontageApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for stale in self.stale_preview_images.drain(..) {
+            let _ = window.drop_image(stale);
+        }
         self.sync_text_input(cx);
         let theme = cx.theme().clone();
         let project = self.session.project();
@@ -3537,9 +3588,16 @@ fn render_preview_image(
     renderer: &mut RenderEngine,
     project: &montage_core::Project,
     frame: u64,
+    transform_override: Option<(&ClipId, Transform2D)>,
 ) -> Option<Arc<RenderImage>> {
     let rgba = renderer
-        .render_frame(project, frame, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+        .render_frame_with_transform_override(
+            project,
+            frame,
+            PREVIEW_WIDTH,
+            PREVIEW_HEIGHT,
+            transform_override,
+        )
         .ok()?;
     let img = RgbaImage::from_raw(PREVIEW_WIDTH, PREVIEW_HEIGHT, rgba)?;
     let frame = Frame::new(img);

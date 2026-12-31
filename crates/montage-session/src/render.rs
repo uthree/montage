@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use image::{ImageBuffer, Rgba, RgbaImage};
 use montage_audio::{AudioPreviewPlayer, mix_project_audio, write_wav};
 use montage_core::{
-    AssetId, ClipSource, MediaAsset, MediaKind, Project, TextOverlay, TrackKind, Transform2D,
-    frames_to_secs,
+    AssetId, ClipId, ClipSource, MediaAsset, MediaKind, Project, TextOverlay, TrackKind,
+    Transform2D, frames_to_secs,
 };
 use montage_gpu::{GpuCompositor, LayerFit, RenderLayer, TextRasterizer};
 use montage_media::{
@@ -334,6 +334,19 @@ impl RenderEngine {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, SessionError> {
+        self.render_frame_with_transform_override(project, frame, width, height, None)
+    }
+
+    /// Renders a single composited RGBA8 frame, optionally overriding one clip's base [`Transform2D`]
+    /// without mutating `project` (used for live interactive preview drags).
+    pub fn render_frame_with_transform_override(
+        &mut self,
+        project: &Project,
+        frame: u64,
+        width: u32,
+        height: u32,
+        transform_override: Option<(&ClipId, Transform2D)>,
+    ) -> Result<Vec<u8>, SessionError> {
         let width = width.max(2);
         let height = height.max(2);
         let scale_ratio = width as f32 / project.canvas.width.max(1) as f32;
@@ -361,11 +374,20 @@ impl RenderEngine {
                 if !clip.contains_frame(frame) {
                     continue;
                 }
-                let (eval_transform, effective_opacity) = clip.evaluate_visual(
-                    frame,
-                    project.canvas.width as f32,
-                    project.canvas.height as f32,
-                );
+                let (eval_transform, effective_opacity) = match transform_override {
+                    Some((override_id, override_t)) if override_id == &clip.id => clip
+                        .evaluate_visual_with_transform(
+                            frame,
+                            project.canvas.width as f32,
+                            project.canvas.height as f32,
+                            override_t,
+                        ),
+                    _ => clip.evaluate_visual(
+                        frame,
+                        project.canvas.width as f32,
+                        project.canvas.height as f32,
+                    ),
+                };
                 if effective_opacity <= 0.0 {
                     continue;
                 }
@@ -809,4 +831,131 @@ fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, S
     img.write_to(&mut bytes, image::ImageFormat::Png)
         .map_err(|e| SessionError::Render(e.to_string()))?;
     Ok(bytes.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use montage_core::{
+        AudioParams, Clip, ClipAnimation, ClipEffects, ColorGrade, FadeEnvelope, Project,
+    };
+
+    fn make_clip(source: ClipSource) -> Clip {
+        Clip {
+            id: ClipId::new(),
+            name: "test".into(),
+            source,
+            start_frame: 0,
+            duration_frames: 60,
+            transform: Transform2D::default(),
+            color: ColorGrade::default(),
+            video_fade: FadeEnvelope::default(),
+            effects: ClipEffects::default(),
+            animation: ClipAnimation::default(),
+            transition_in: None,
+            speed: 1.0,
+            group_id: None,
+            audio: AudioParams::default(),
+        }
+    }
+
+    fn centroid_of_bright_pixels(rgba: &[u8], width: u32, height: u32) -> (f32, f32) {
+        let mut sum_x = 0.0_f64;
+        let mut sum_y = 0.0_f64;
+        let mut count = 0.0_f64;
+        for y in 0..height {
+            for x in 0..width {
+                let idx = ((y * width + x) * 4) as usize;
+                let luma = f64::from(rgba[idx]) + f64::from(rgba[idx + 1]) + f64::from(rgba[idx + 2]);
+                if luma > 180.0 {
+                    sum_x += f64::from(x);
+                    sum_y += f64::from(y);
+                    count += 1.0;
+                }
+            }
+        }
+        assert!(count > 0.0, "expected bright pixels in rendered frame");
+        ((sum_x / count) as f32, (sum_y / count) as f32)
+    }
+
+    #[test]
+    fn transform_override_moves_text_and_color_clips_without_mutating_project() {
+        let mut engine = RenderEngine::new(None);
+        if engine.compositor_mut().is_err() {
+            return;
+        }
+
+        // 1. Text clip
+        let mut text_project = Project::new("TextOverrideTest");
+        let text_clip = make_clip(ClipSource::Text(TextOverlay {
+            text: "LIVE".into(),
+            font_size: 120.0,
+            ..TextOverlay::default()
+        }));
+        let text_id = text_clip.id.clone();
+        text_project.tracks[0].clips.push(text_clip);
+
+        let base_rgba = engine
+            .render_frame(&text_project, 10, 320, 180)
+            .expect("base text render");
+        let moved_t = Transform2D {
+            x: 360.0,
+            y: 180.0,
+            ..Transform2D::default()
+        };
+        let moved_rgba = engine
+            .render_frame_with_transform_override(
+                &text_project,
+                10,
+                320,
+                180,
+                Some((&text_id, moved_t)),
+            )
+            .expect("override text render");
+
+        let (bx, by) = centroid_of_bright_pixels(&base_rgba, 320, 180);
+        let (mx, my) = centroid_of_bright_pixels(&moved_rgba, 320, 180);
+        assert!(mx - bx > 40.0, "expected text to shift right: {bx} -> {mx}");
+        assert!(my - by > 20.0, "expected text to shift down: {by} -> {my}");
+        assert_eq!(text_project.tracks[0].clips[0].transform, Transform2D::default());
+
+        // 2. Non-text clip (Color solid scaled down to a rectangle)
+        let mut color_project = Project::new("ColorOverrideTest");
+        let mut color_clip = make_clip(ClipSource::Color {
+            rgba: [1.0, 0.2, 0.2, 1.0],
+        });
+        color_clip.transform = Transform2D {
+            scale_x: 0.25,
+            scale_y: 0.25,
+            ..Transform2D::default()
+        };
+        let color_id = color_clip.id.clone();
+        color_project.tracks[0].clips.push(color_clip);
+
+        let base_color = engine
+            .render_frame(&color_project, 10, 320, 180)
+            .expect("base color render");
+        let moved_color_t = Transform2D {
+            x: -360.0,
+            y: -180.0,
+            scale_x: 0.25,
+            scale_y: 0.25,
+            ..Transform2D::default()
+        };
+        let moved_color = engine
+            .render_frame_with_transform_override(
+                &color_project,
+                10,
+                320,
+                180,
+                Some((&color_id, moved_color_t)),
+            )
+            .expect("override color render");
+
+        let (cbx, cby) = centroid_of_bright_pixels(&base_color, 320, 180);
+        let (cmx, cmy) = centroid_of_bright_pixels(&moved_color, 320, 180);
+        assert!(cbx - cmx > 40.0, "expected color object to shift left: {cbx} -> {cmx}");
+        assert!(cby - cmy > 20.0, "expected color object to shift up: {cby} -> {cmy}");
+        assert_eq!(color_project.tracks[0].clips[0].transform.x, 0.0);
+    }
 }
