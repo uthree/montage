@@ -1,6 +1,7 @@
 //! GPUI + Atelier desktop frontend for Montage.
 
 mod app;
+mod palette;
 
 use atelier::{Appearance, Assets, Direction, Theme, custom_frame, set_window_background};
 use gpui::{AppContext, Application, Bounds, Size, WindowBounds, WindowOptions, px};
