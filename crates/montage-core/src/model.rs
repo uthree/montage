@@ -16,7 +16,9 @@ pub const PROJECT_SCHEMA_VERSION: u32 = 1;
 macro_rules! define_id {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+        #[derive(
+            Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+        )]
         #[serde(transparent)]
         pub struct $name(pub String);
 
@@ -61,9 +63,15 @@ macro_rules! define_id {
 define_id!(AssetId, "Unique identifier for an imported media asset.");
 define_id!(TrackId, "Unique identifier for a timeline track.");
 define_id!(ClipId, "Unique identifier for a clip placed on a track.");
-define_id!(GroupId, "Unique identifier linking multiple clips so they move and delete together.");
+define_id!(
+    GroupId,
+    "Unique identifier linking multiple clips so they move and delete together."
+);
 define_id!(MarkerId, "Unique identifier for a named timeline marker.");
-define_id!(CharacterId, "Unique identifier for a YMM-style voice/subtitle character.");
+define_id!(
+    CharacterId,
+    "Unique identifier for a YMM-style voice/subtitle character."
+);
 
 /// Media category of an imported asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -824,11 +832,23 @@ impl Clip {
     /// Evaluates the full animated transform and effective opacity at timeline `frame`,
     /// combining base `transform`, `animation` keyframes, `transition_in`, and `video_fade`.
     pub fn evaluate_visual(&self, frame: u64, canvas_w: f32, canvas_h: f32) -> (Transform2D, f32) {
+        self.evaluate_visual_with_transform(frame, canvas_w, canvas_h, self.transform)
+    }
+
+    /// Evaluates the full animated transform and effective opacity at timeline `frame`,
+    /// substituting `base_transform` for `self.transform` (used for live interactive preview drags).
+    pub fn evaluate_visual_with_transform(
+        &self,
+        frame: u64,
+        canvas_w: f32,
+        canvas_h: f32,
+        base_transform: Transform2D,
+    ) -> (Transform2D, f32) {
         if !self.contains_frame(frame) {
-            return (self.transform, 0.0);
+            return (base_transform, 0.0);
         }
         let local = frame - self.start_frame;
-        let mut t = self.transform;
+        let mut t = base_transform;
         if !self.animation.is_empty() {
             t.x += ClipAnimation::eval_track(&self.animation.x, local, 0.0);
             t.y += ClipAnimation::eval_track(&self.animation.y, local, 0.0);
@@ -837,7 +857,11 @@ impl Clip {
             t.rotation_deg += ClipAnimation::eval_track(&self.animation.rotation_deg, local, 0.0);
         }
 
-        let mut opacity = self.effective_opacity(frame);
+        let anim_op = ClipAnimation::eval_track(&self.animation.opacity, local, 1.0);
+        let mut opacity = (base_transform.opacity
+            * anim_op
+            * self.video_fade.evaluate(local, self.duration_frames))
+        .clamp(0.0, 1.0);
 
         if let Some(tr) = self.transition_in
             && tr.kind != TransitionKind::None
@@ -1245,7 +1269,11 @@ mod tests {
         assert!((op0 - 0.0).abs() < 1e-4);
 
         let (t5, op5) = clip.evaluate_visual(15, 1920.0, 1080.0);
-        assert!(t5.y < 0.0, "bounce_in should hop upward at peak, got {}", t5.y);
+        assert!(
+            t5.y < 0.0,
+            "bounce_in should hop upward at peak, got {}",
+            t5.y
+        );
         assert!((op5 - 0.5).abs() < 1e-4);
 
         let (t30, op30) = clip.evaluate_visual(40, 1920.0, 1080.0);

@@ -3,13 +3,19 @@ _language = { variant = "Japanese", endonym = "日本語" }
 app_name = "Montage"
 
 [menu]
+application_menu = "メニュー"
 file = "ファイル"
+edit = "編集"
+view = "表示"
 new_project = "新規プロジェクト"
 open_project = "プロジェクトを開く"
 save = "保存"
 save_as = "名前を付けて保存"
 import_media = "メディアを読み込む"
+import_srt = "字幕 (SRT) を読み込む"
 export_video = "動画を書き出す"
+settings = "設定..."
+toggle_theme = "ダーク / ライトテーマ切替"
 undo = "元に戻す"
 redo = "やり直す"
 

@@ -88,14 +88,7 @@ impl MediaDecoder for FfmpegDecoder {
         );
 
         let output = Command::new(&paths.ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                &ts,
-                "-i",
-            ])
+            .args(["-hide_banner", "-loglevel", "error", "-ss", &ts, "-i"])
             .arg(path)
             .args([
                 "-frames:v",

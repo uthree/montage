@@ -1,6 +1,7 @@
 //! GPUI + Atelier desktop frontend for Montage.
 
 mod app;
+mod app_menu;
 mod drop_import;
 mod export_dialog;
 mod keymap;
@@ -11,8 +12,8 @@ use std::borrow::Cow;
 
 use atelier::{Appearance, Assets, Direction, Theme, custom_frame, set_window_background};
 use gpui::{
-    AppContext, Application, AssetSource, Bounds, SharedString, Size, WindowBounds, WindowOptions,
-    px,
+    AppContext, Application, AssetSource, Bounds, SharedString, Size, TitlebarOptions,
+    WindowBounds, WindowOptions, px,
 };
 use montage_session::{AppSettings, ThemeAppearance, VoicevoxSupervisor};
 
@@ -63,6 +64,10 @@ fn main() {
 
             let bounds = Bounds::centered(None, Size::new(px(1400.), px(900.)), cx);
             let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Montage".into()),
+                    ..Default::default()
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: background,
                 ..Default::default()
@@ -107,7 +112,9 @@ mod tests {
             .expect("app icon should exist");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(
-            MontageAssets.list("app/").expect("asset list should succeed"),
+            MontageAssets
+                .list("app/")
+                .expect("asset list should succeed"),
             vec![SharedString::from(APP_ICON)]
         );
     }

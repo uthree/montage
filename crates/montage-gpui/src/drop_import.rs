@@ -190,10 +190,22 @@ mod tests {
 
     #[test]
     fn classifies_media_and_subtitle_extensions_case_insensitively() {
-        assert_eq!(classify_file(Path::new("clip.MP4")), Some(DropFileKind::Media));
-        assert_eq!(classify_file(Path::new("photo.Png")), Some(DropFileKind::Media));
-        assert_eq!(classify_file(Path::new("bgm.wav")), Some(DropFileKind::Media));
-        assert_eq!(classify_file(Path::new("voice.FLAC")), Some(DropFileKind::Media));
+        assert_eq!(
+            classify_file(Path::new("clip.MP4")),
+            Some(DropFileKind::Media)
+        );
+        assert_eq!(
+            classify_file(Path::new("photo.Png")),
+            Some(DropFileKind::Media)
+        );
+        assert_eq!(
+            classify_file(Path::new("bgm.wav")),
+            Some(DropFileKind::Media)
+        );
+        assert_eq!(
+            classify_file(Path::new("voice.FLAC")),
+            Some(DropFileKind::Media)
+        );
         assert_eq!(
             classify_file(Path::new("captions.SRT")),
             Some(DropFileKind::Subtitle)
