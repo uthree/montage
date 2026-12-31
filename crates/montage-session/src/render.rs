@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use image::{ImageBuffer, Rgba, RgbaImage};
 use montage_audio::{AudioPreviewPlayer, mix_project_audio, write_wav};
 use montage_core::{
-    AssetId, ClipId, ClipSource, MediaAsset, MediaKind, Project, TextOverlay, TrackKind,
-    Transform2D, frames_to_secs,
+    AssetId, ClipId, ClipSource, FrameRate, MediaAsset, MediaKind, Project, TextOverlay,
+    TrackKind, Transform2D, frames_to_secs,
 };
 use montage_gpu::{GpuCompositor, LayerFit, RenderLayer, TextRasterizer};
 use montage_media::{
-    DecodedFrame, FfmpegDecoder, FfmpegEncoder, FfmpegPaths, FfmpegStreamDecoder, MediaDecoder,
-    VideoEncoder, detect_encoders, discover_ffmpeg, probe_media,
+    DecodedFrame, ExportFormat, ExportQuality, FfmpegDecoder, FfmpegEncoder, FfmpegPaths,
+    FfmpegStreamDecoder, MediaDecoder, VideoCodec, VideoEncoder, detect_all_encoders,
+    detect_encoders, detect_encoders_for_codec, discover_ffmpeg, probe_media,
 };
 
 use crate::error::SessionError;
@@ -22,14 +23,59 @@ use crate::portrait::{PortraitComposer, PortraitRigInfo};
 /// Options controlling video export.
 #[derive(Debug, Clone)]
 pub struct ExportOptions {
-    /// Destination file path (e.g., `out.mp4`).
+    /// Destination file path (e.g., `out.mp4`, `out.mov`, `out.webm`, `out.mkv`, `out.gif`).
     pub output_path: PathBuf,
+    /// Output container format (defaults to format inferred from `output_path`, or MP4).
+    pub format: Option<ExportFormat>,
+    /// Optional video codec family (defaults to the container's default codec).
+    pub codec: Option<VideoCodec>,
+    /// Visual quality preset (defaults to [`ExportQuality::High`]).
+    pub quality: ExportQuality,
     /// Optional output width override (defaults to project canvas width).
     pub width: Option<u32>,
     /// Optional output height override (defaults to project canvas height).
     pub height: Option<u32>,
-    /// Optional encoder override (defaults to the best detected encoder).
+    /// Optional output frame rate override (defaults to project canvas FPS).
+    pub fps: Option<FrameRate>,
+    /// Optional explicit ffmpeg encoder override (takes precedence over `codec`).
     pub encoder: Option<VideoEncoder>,
+}
+
+impl ExportOptions {
+    /// Creates export options for `output_path` with defaults inferred from its extension.
+    pub fn new(output_path: impl Into<PathBuf>) -> Self {
+        let output_path = output_path.into();
+        let format = ExportFormat::from_path(&output_path);
+        Self {
+            output_path,
+            format,
+            codec: None,
+            quality: ExportQuality::High,
+            width: None,
+            height: None,
+            fps: None,
+            encoder: None,
+        }
+    }
+
+    /// Resolves the effective output container format.
+    pub fn resolved_format(&self) -> ExportFormat {
+        self.format
+            .or_else(|| ExportFormat::from_path(&self.output_path))
+            .unwrap_or(ExportFormat::Mp4)
+    }
+
+    /// Resolves the effective video codec for the chosen container format.
+    pub fn resolved_codec(&self) -> VideoCodec {
+        if let Some(enc) = self.encoder {
+            return enc.codec();
+        }
+        let format = self.resolved_format();
+        match self.codec {
+            Some(c) if format.supported_codecs().contains(&c) => c,
+            _ => format.default_codec(),
+        }
+    }
 }
 
 /// A detected speech or silence interval in seconds.
@@ -59,12 +105,18 @@ pub struct AudioAnalysis {
 pub struct ExportReport {
     /// Final output path.
     pub output_path: PathBuf,
+    /// Output container format used.
+    pub format: ExportFormat,
+    /// Quality preset used.
+    pub quality: ExportQuality,
     /// Total video frames written.
     pub frames_written: u64,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
+    /// Output frame rate.
+    pub fps: FrameRate,
     /// Encoder used.
     pub encoder: VideoEncoder,
 }
@@ -305,11 +357,19 @@ impl RenderEngine {
         self.ffmpeg_paths.as_ref()
     }
 
-    /// Lists available video encoders on the installed `ffmpeg`, if found.
+    /// Lists available H.264 video encoders on the installed `ffmpeg`, if found.
     pub fn available_encoders(&self) -> Vec<VideoEncoder> {
         self.ffmpeg_paths
             .as_ref()
             .map(detect_encoders)
+            .unwrap_or_default()
+    }
+
+    /// Lists all available video encoders across all supported codecs on the installed `ffmpeg`.
+    pub fn available_all_encoders(&self) -> Vec<VideoEncoder> {
+        self.ffmpeg_paths
+            .as_ref()
+            .map(detect_all_encoders)
             .unwrap_or_default()
     }
 
@@ -640,47 +700,69 @@ impl RenderEngine {
             ))
         })?;
 
-        let total_frames = project.duration_frames();
-        if total_frames == 0 {
+        let project_frames = project.duration_frames();
+        if project_frames == 0 {
             return Err(SessionError::Render(
                 "timeline is empty; nothing to export".into(),
             ));
         }
 
+        let format = options.resolved_format();
+        let codec = options.resolved_codec();
+        let quality = options.quality;
+        let out_fps = options.fps.unwrap_or(project.canvas.fps);
+
         let width = options.width.unwrap_or(project.canvas.width).max(2);
         let height = options.height.unwrap_or(project.canvas.height).max(2);
-        // Ensure even dimensions for YUV420P compatibility.
+        // Ensure even dimensions for YUV420P / YUV422P compatibility.
         let width = width - (width % 2);
         let height = height - (height % 2);
 
-        let encoder_candidates: Vec<VideoEncoder> = match options.encoder {
-            Some(explicit) => vec![explicit],
-            None => detect_encoders(&paths),
+        let duration_secs = frames_to_secs(project_frames, project.canvas.fps);
+        let total_frames = if out_fps == project.canvas.fps {
+            project_frames
+        } else {
+            (duration_secs * out_fps.to_f64()).round().max(1.0) as u64
         };
 
-        // Decode & mix audio if any audible media assets exist.
-        let sample_rate = project.canvas.sample_rate;
-        let decoder = FfmpegDecoder::new(Some(paths.clone()));
-        let mut pcm_map = HashMap::new();
-        for asset in &project.assets {
-            if asset.has_audio
-                && let Ok(pcm) = decoder.decode_audio_pcm(&asset.path, sample_rate)
-            {
-                pcm_map.insert(asset.id.clone(), pcm);
-            }
+        let encoder_candidates: Vec<VideoEncoder> = match options.encoder {
+            Some(explicit) => vec![explicit],
+            None => detect_encoders_for_codec(&paths, codec),
+        };
+        if encoder_candidates.is_empty() {
+            return Err(SessionError::Media(format!(
+                "installed ffmpeg does not support {} encoding",
+                codec.display_name()
+            )));
         }
 
-        let temp_wav = if !pcm_map.is_empty() {
-            let mixed = mix_project_audio(project, &pcm_map, sample_rate);
-            if !mixed.is_empty() {
-                let wav = tempfile::Builder::new()
-                    .prefix("montage-mix-")
-                    .suffix(".wav")
-                    .tempfile()
-                    .map_err(|e| SessionError::Audio(e.to_string()))?;
-                write_wav(wav.path(), &mixed, sample_rate)
-                    .map_err(|e| SessionError::Audio(e.to_string()))?;
-                Some(wav)
+        // Decode & mix audio if the format carries audio and audible media assets exist.
+        let sample_rate = project.canvas.sample_rate;
+        let temp_wav = if format.supports_audio() {
+            let decoder = FfmpegDecoder::new(Some(paths.clone()));
+            let mut pcm_map = HashMap::new();
+            for asset in &project.assets {
+                if asset.has_audio
+                    && let Ok(pcm) = decoder.decode_audio_pcm(&asset.path, sample_rate)
+                {
+                    pcm_map.insert(asset.id.clone(), pcm);
+                }
+            }
+
+            if !pcm_map.is_empty() {
+                let mixed = mix_project_audio(project, &pcm_map, sample_rate);
+                if !mixed.is_empty() {
+                    let wav = tempfile::Builder::new()
+                        .prefix("montage-mix-")
+                        .suffix(".wav")
+                        .tempfile()
+                        .map_err(|e| SessionError::Audio(e.to_string()))?;
+                    write_wav(wav.path(), &mixed, sample_rate)
+                        .map_err(|e| SessionError::Audio(e.to_string()))?;
+                    Some(wav)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -690,13 +772,15 @@ impl RenderEngine {
 
         let mut last_err = None;
         for encoder_kind in encoder_candidates {
-            let mut encoder = match FfmpegEncoder::spawn(
+            let mut encoder = match FfmpegEncoder::spawn_with_options(
                 &paths,
                 &options.output_path,
                 width,
                 height,
-                project.canvas.fps,
+                out_fps,
+                format,
                 encoder_kind,
+                quality,
                 temp_wav.as_ref().map(|w| w.path()),
             ) {
                 Ok(enc) => enc,
@@ -709,8 +793,15 @@ impl RenderEngine {
             let mut written = 0u64;
             let mut cancelled = false;
             let mut write_failed = None;
-            for frame in 0..total_frames {
-                let rgba = self.render_frame(project, frame, width, height)?;
+            for out_frame in 0..total_frames {
+                let src_frame = if out_fps == project.canvas.fps {
+                    out_frame
+                } else {
+                    let t = frames_to_secs(out_frame, out_fps);
+                    ((t * project.canvas.fps.to_f64()).round() as u64)
+                        .min(project_frames.saturating_sub(1))
+                };
+                let rgba = self.render_frame(project, src_frame, width, height)?;
                 if let Err(e) = encoder.write_frame(&rgba) {
                     write_failed = Some(SessionError::Media(e.to_string()));
                     break;
@@ -736,9 +827,12 @@ impl RenderEngine {
                     }
                     return Ok(ExportReport {
                         output_path: options.output_path.clone(),
+                        format,
+                        quality,
                         frames_written: written,
                         width,
                         height,
+                        fps: out_fps,
                         encoder: encoder_kind,
                     });
                 }

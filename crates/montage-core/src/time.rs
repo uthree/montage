@@ -13,6 +13,8 @@ pub struct FrameRate {
 }
 
 impl FrameRate {
+    /// 15 fps frame rate (commonly used for animated GIFs).
+    pub const FPS_15: Self = Self { num: 15, den: 1 };
     /// 24 fps cinema frame rate.
     pub const FPS_24: Self = Self { num: 24, den: 1 };
     /// 30 fps standard frame rate.
