@@ -1,6 +1,7 @@
 //! Root desktop view for Montage, built on Atelier's Glass design language.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
@@ -20,15 +21,16 @@ use atelier::{
 };
 use atelier_bridge::{
     BridgeErrorCode, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
-    LoopbackServerConfig, PresenceTracker, find_mcp_binary, open_url,
-    prepare_interactive_launch, spawn_t3_code_thread,
+    LoopbackServerConfig, PresenceTracker, find_mcp_binary, open_url, prepare_interactive_launch,
+    spawn_t3_code_thread,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Bounds, Context, Entity, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement,
-    Styled, StyledImage, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, img, px,
+    AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, ImageSource,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
+    SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBounds,
+    WindowHandle, WindowOptions, canvas, div, img, px,
 };
 use image::{Frame, RgbaImage};
 use montage_core::{
@@ -36,11 +38,11 @@ use montage_core::{
     TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
 };
 use montage_i18n::{Key, Language, messages, t};
-use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command};
+use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command, probe_media};
 use montage_session::{
     AppSettings, AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine,
-    Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor,
-    list_voicevox_speakers, synthesize_and_place_dialogue,
+    Session, ThemeAppearance, VOICEVOX_START_TIMEOUT, VoicevoxSupervisor, list_voicevox_speakers,
+    synthesize_and_place_dialogue,
 };
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
@@ -48,20 +50,25 @@ use montage_toolbox::{
 };
 use smallvec::smallvec;
 
+use crate::app_menu::{
+    AppMenuAction, AppMenuState, MenuRow, MenuSection, MenuTitleBounds, OpenAppMenu,
+    build_sections, render_app_menu, render_titlebar_menus, stepped_row, stepped_section,
+};
+use crate::drop_import::{
+    DropTarget, collect_droppable_paths, dedup_key, has_any_droppable_candidate,
+};
 use crate::export_dialog::{
     ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
 };
 use crate::keymap::{CommandId, Keymap};
-use crate::palette::{
-    self, CommandAction, PaletteCommand, PaletteEntry, VISIBLE_ROWS, format_shortcut,
-};
+use crate::palette::{self, CommandAction, PaletteCommand, PaletteEntry, VISIBLE_ROWS};
 use crate::settings_window::{SettingsTab, SettingsWindow};
 
 const PREVIEW_WIDTH: u32 = 640;
 const PREVIEW_HEIGHT: u32 = 360;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RightTab {
+pub(crate) enum RightTab {
     Inspector,
     Dialogue,
     Agent,
@@ -125,6 +132,12 @@ struct ClipContextMenuState {
     click_frame: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExternalDragState {
+    target: DropTarget,
+    has_supported: bool,
+}
+
 /// Main Montage desktop workspace view.
 pub struct MontageApp {
     session: Session,
@@ -145,6 +158,9 @@ pub struct MontageApp {
     ruler_origin_x: Rc<Cell<Pixels>>,
     preview_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
     drag: Option<TimelineDrag>,
+    external_drag: Option<ExternalDragState>,
+    app_menu: Option<OpenAppMenu>,
+    menu_title_bounds: MenuTitleBounds,
     clip_context_menu: Option<ClipContextMenuState>,
     context_menu_nonce: u64,
     clipboard_clip: Option<(TrackId, Clip)>,
@@ -205,7 +221,10 @@ impl MontageApp {
         let status_message = if renderer.ffmpeg_paths().is_some() {
             "Ready (ffmpeg detected)".to_string()
         } else {
-            format!("Ready (ffmpeg not found — install via `{}`)", install_command())
+            format!(
+                "Ready (ffmpeg not found — install via `{}`)",
+                install_command()
+            )
         };
 
         let text_input = cx.new(TextInput::new);
@@ -217,32 +236,33 @@ impl MontageApp {
             text_input.update(cx, |input, cx| input.set_text(initial_text, cx));
         }
         let text_input_clip_id = session.selected_clip_id().cloned();
-        let _text_sub = cx.subscribe(
-            &text_input,
-            |this, input, event: &TextInputEvent, cx| match event {
-                TextInputEvent::Changed | TextInputEvent::Submit => {
-                    let new_text = input.read(cx).text().to_string();
-                    this.adjust_selected_clip(
-                        |c| {
-                            if let ClipSource::Text(mut t) = c.source.clone() {
-                                t.text = new_text;
-                                EditCommand::UpdateClipText {
-                                    clip_id: c.id.clone(),
-                                    text: t,
+        let _text_sub =
+            cx.subscribe(
+                &text_input,
+                |this, input, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Changed | TextInputEvent::Submit => {
+                        let new_text = input.read(cx).text().to_string();
+                        this.adjust_selected_clip(
+                            |c| {
+                                if let ClipSource::Text(mut t) = c.source.clone() {
+                                    t.text = new_text;
+                                    EditCommand::UpdateClipText {
+                                        clip_id: c.id.clone(),
+                                        text: t,
+                                    }
+                                } else {
+                                    EditCommand::UpdateClipTransform {
+                                        clip_id: c.id.clone(),
+                                        transform: c.transform,
+                                    }
                                 }
-                            } else {
-                                EditCommand::UpdateClipTransform {
-                                    clip_id: c.id.clone(),
-                                    transform: c.transform,
-                                }
-                            }
-                        },
-                        cx,
-                    );
-                }
-                _ => {}
-            },
-        );
+                            },
+                            cx,
+                        );
+                    }
+                    _ => {}
+                },
+            );
 
         let dialogue_input = cx.new(TextInput::new);
         let _dialogue_sub = cx.subscribe(
@@ -303,6 +323,9 @@ impl MontageApp {
             ruler_origin_x: Rc::new(Cell::new(px(0.))),
             preview_bounds: Rc::new(Cell::new(gpui::Bounds::default())),
             drag: None,
+            external_drag: None,
+            app_menu: None,
+            menu_title_bounds: MenuTitleBounds::default(),
             clip_context_menu: None,
             context_menu_nonce: 0,
             clipboard_clip: None,
@@ -373,8 +396,13 @@ impl MontageApp {
                     client_id,
                     client_name,
                 } => {
-                    self.presence
-                        .heartbeat(client_id, Some(client_name), None, None, Instant::now());
+                    self.presence.heartbeat(
+                        client_id,
+                        Some(client_name),
+                        None,
+                        None,
+                        Instant::now(),
+                    );
                     LiveResponse::Ack
                 }
                 LiveRequest::Disconnect { client_id } => {
@@ -389,8 +417,7 @@ impl MontageApp {
                 } => {
                     let now = Instant::now();
                     if let Some(cid) = client_id {
-                        self.presence
-                            .heartbeat(cid, client_name, None, None, now);
+                        self.presence.heartbeat(cid, client_name, None, None, now);
                     }
                     self.presence.record_tool_activity(None, now);
                     match dispatch_tool(&mut self.session, &mut self.renderer, &tool, arguments) {
@@ -445,9 +472,7 @@ impl MontageApp {
             &mut self.renderer,
             self.session.project(),
             frame,
-            transform_override
-                .as_ref()
-                .map(|(id, t)| (id, *t)),
+            transform_override.as_ref().map(|(id, t)| (id, *t)),
         );
         self.set_preview_image(next);
         self.preview_frame_cached = Some(frame);
@@ -817,12 +842,213 @@ impl MontageApp {
 
     fn action_new_project(&mut self, cx: &mut Context<Self>) {
         self.set_playing(false);
+        self.app_menu = None;
         self.clip_context_menu = None;
         self.renderer.clear_caches();
         self.session = Session::new("Untitled");
         self.refresh_preview(true);
         self.status_message = "Created new project".into();
         cx.notify();
+    }
+
+    fn action_undo(&mut self, cx: &mut Context<Self>) {
+        if let Some(lbl) = self.session.undo() {
+            self.refresh_preview(true);
+            self.status_message = format!("Undid: {lbl}");
+            cx.notify();
+        }
+    }
+
+    fn action_redo(&mut self, cx: &mut Context<Self>) {
+        if let Some(lbl) = self.session.redo() {
+            self.refresh_preview(true);
+            self.status_message = format!("Redid: {lbl}");
+            cx.notify();
+        }
+    }
+
+    fn action_add_marker(&mut self, cx: &mut Context<Self>) {
+        let frame = self.session.playhead_frame();
+        let count = self.session.project().markers.len() + 1;
+        if self
+            .session
+            .apply(EditCommand::AddMarker {
+                frame,
+                label: format!("M{count}"),
+                color: [1.0, 0.78, 0.2, 1.0],
+            })
+            .is_ok()
+        {
+            self.status_message = format!("Added marker M{count} at frame {frame}");
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn app_menu_state(&self) -> Option<OpenAppMenu> {
+        self.app_menu
+    }
+
+    pub(crate) fn menu_title_bounds(&self) -> MenuTitleBounds {
+        self.menu_title_bounds.clone()
+    }
+
+    pub(crate) fn app_menu_sections(&self) -> Vec<MenuSection> {
+        build_sections(
+            self.language,
+            &self.keymap,
+            AppMenuState {
+                can_undo: self.session.can_undo(),
+                can_redo: self.session.can_redo(),
+                has_selection: self.session.selected_clip_id().is_some(),
+                has_clipboard: self.clipboard_clip.is_some(),
+                is_exporting: self.is_exporting(),
+                right_tab: self.right_tab,
+            },
+        )
+    }
+
+    fn toggle_app_menu(&mut self, cx: &mut Context<Self>) {
+        if self.app_menu.is_some_and(|open| !open.from_titlebar) {
+            self.app_menu = None;
+        } else {
+            self.clip_context_menu = None;
+            self.app_menu = Some(OpenAppMenu::hamburger());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_titlebar_menu(&mut self, section: usize, cx: &mut Context<Self>) {
+        if self
+            .app_menu
+            .is_some_and(|open| open.from_titlebar && open.section == section)
+        {
+            self.app_menu = None;
+        } else {
+            self.clip_context_menu = None;
+            self.app_menu = Some(OpenAppMenu::titlebar(section));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn hover_titlebar_menu(&mut self, section: usize, cx: &mut Context<Self>) {
+        if let Some(open) = self.app_menu
+            && (!open.from_titlebar || open.section != section)
+        {
+            self.app_menu = Some(OpenAppMenu::titlebar(section));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_app_menu(&mut self, cx: &mut Context<Self>) {
+        if self.app_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_app_menu_section(&mut self, section: usize, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.app_menu
+            && open.section != section
+        {
+            open.section = section;
+            open.highlighted = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_app_menu_highlight(
+        &mut self,
+        section: usize,
+        highlighted: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &mut self.app_menu
+            && open.section == section
+            && open.highlighted != highlighted
+        {
+            open.highlighted = highlighted;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn execute_app_menu_action(
+        &mut self,
+        action: AppMenuAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.app_menu = None;
+        match action {
+            AppMenuAction::NewProject => self.action_new_project(cx),
+            AppMenuAction::OpenProject => self.action_open_project(cx),
+            AppMenuAction::SaveProject => self.action_save_project(cx),
+            AppMenuAction::ImportMedia => self.action_import_media(cx),
+            AppMenuAction::ImportSrt => self.action_import_srt(cx),
+            AppMenuAction::ExportVideo => self.action_export_video(cx),
+            AppMenuAction::OpenSettings => self.open_settings(SettingsTab::General, cx),
+            AppMenuAction::Undo => self.action_undo(cx),
+            AppMenuAction::Redo => self.action_redo(cx),
+            AppMenuAction::CopyClip => {
+                if let Some(cid) = self.session.selected_clip_id().cloned() {
+                    self.action_copy_clip(&cid, cx);
+                }
+            }
+            AppMenuAction::PasteClip => self.action_paste_at_playhead(cx),
+            AppMenuAction::DeleteClip => self.action_delete_selected(cx),
+            AppMenuAction::SplitClip => self.action_split_selected(cx),
+            AppMenuAction::AddMarker => self.action_add_marker(cx),
+            AppMenuAction::ZoomIn => {
+                self.timeline_axis.zoom_by(1.25, px(0.));
+                cx.notify();
+            }
+            AppMenuAction::ZoomOut => {
+                self.timeline_axis.zoom_by(0.8, px(0.));
+                cx.notify();
+            }
+            AppMenuAction::PlayPause => {
+                let next = !self.playing;
+                self.set_playing(next);
+                cx.notify();
+            }
+            AppMenuAction::StepBack => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_sub(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::StepForward => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_add(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::JumpStart => {
+                self.set_playing(false);
+                self.session.seek(0);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::JumpEnd => {
+                self.set_playing(false);
+                let end = self.session.project().duration_frames().saturating_sub(1);
+                self.session.seek(end);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            AppMenuAction::ToggleTheme => self.toggle_appearance(cx),
+            AppMenuAction::ShowInspector => {
+                self.right_tab = RightTab::Inspector;
+                cx.notify();
+            }
+            AppMenuAction::ShowDialogue => {
+                self.right_tab = RightTab::Dialogue;
+                cx.notify();
+            }
+            AppMenuAction::ShowAgent => {
+                self.right_tab = RightTab::Agent;
+                cx.notify();
+            }
+        }
     }
 
     /// Opens a native file dialog asynchronously outside GPUI's event-handler borrow.
@@ -982,6 +1208,239 @@ impl MontageApp {
         );
     }
 
+    fn update_external_drag_hover(
+        &mut self,
+        has_supported: bool,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let next = ExternalDragState {
+            target,
+            has_supported,
+        };
+        if self.external_drag != Some(next) {
+            self.external_drag = Some(next);
+            cx.notify();
+        }
+    }
+
+    fn handle_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.external_drag = None;
+        let collected = collect_droppable_paths(paths.paths());
+        if !collected.has_supported() {
+            self.status_message = self.tr(Key::MediaDropNoSupported).to_string();
+            cx.notify();
+            return;
+        }
+
+        // Map already-imported asset paths so we avoid creating duplicate library entries.
+        let existing_by_path: HashMap<PathBuf, montage_core::AssetId> = self
+            .session
+            .project()
+            .assets
+            .iter()
+            .map(|a| (dedup_key(&a.path), a.id.clone()))
+            .collect();
+
+        enum PlannedMedia {
+            Existing(montage_core::AssetId),
+            Probe(PathBuf),
+        }
+
+        let mut planned = Vec::with_capacity(collected.media_paths.len());
+        let mut to_probe = Vec::new();
+        for path in collected.media_paths {
+            let key = dedup_key(&path);
+            if let Some(asset_id) = existing_by_path.get(&key) {
+                planned.push(PlannedMedia::Existing(asset_id.clone()));
+            } else {
+                to_probe.push(path.clone());
+                planned.push(PlannedMedia::Probe(path));
+            }
+        }
+
+        let subtitle_paths = collected.subtitle_paths;
+        let unsupported_count = collected.unsupported_count;
+        let ffmpeg_paths = self.renderer.ffmpeg_paths().cloned();
+
+        let total_work = to_probe.len() + subtitle_paths.len();
+        if total_work > 0 {
+            self.status_message = messages::media_drop_importing(self.language, total_work);
+            cx.notify();
+        }
+
+        cx.spawn(async move |this, cx| {
+            let probed_results = cx
+                .background_executor()
+                .spawn(async move {
+                    to_probe
+                        .into_iter()
+                        .map(|path| {
+                            let res = probe_media(ffmpeg_paths.as_ref(), &path)
+                                .map_err(|e| e.to_string());
+                            (path, res)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                let mut probed_map: HashMap<PathBuf, Result<montage_core::MediaAsset, String>> =
+                    probed_results.into_iter().collect();
+
+                let mut imported_count = 0usize;
+                let mut placed_count = 0usize;
+                let mut duplicate_count = 0usize;
+                let mut subtitle_cues_count = 0usize;
+                let mut failed_count = 0usize;
+                let mut last_error: Option<String> = None;
+                let mut last_imported_name: Option<String> = None;
+
+                let mut next_video_frame = this.session.playhead_frame();
+                let mut next_audio_frame = this.session.playhead_frame();
+
+                for item in planned {
+                    let asset_id = match item {
+                        PlannedMedia::Existing(id) => {
+                            duplicate_count += 1;
+                            Some(id)
+                        }
+                        PlannedMedia::Probe(path) => match probed_map.remove(&path) {
+                            Some(Ok(asset)) => {
+                                let key = dedup_key(&asset.path);
+                                if let Some(existing_id) = this
+                                    .session
+                                    .project()
+                                    .assets
+                                    .iter()
+                                    .find(|a| dedup_key(&a.path) == key)
+                                    .map(|a| a.id.clone())
+                                {
+                                    duplicate_count += 1;
+                                    Some(existing_id)
+                                } else {
+                                    let id = asset.id.clone();
+                                    let name = asset.name.clone();
+                                    match this.session.apply(EditCommand::ImportAsset { asset }) {
+                                        Ok(_) => {
+                                            imported_count += 1;
+                                            last_imported_name = Some(name);
+                                            Some(id)
+                                        }
+                                        Err(e) => {
+                                            failed_count += 1;
+                                            last_error = Some(e.to_string());
+                                            None
+                                        }
+                                    }
+                                }
+                            }
+                            Some(Err(err)) => {
+                                failed_count += 1;
+                                last_error = Some(err);
+                                None
+                            }
+                            None => None,
+                        },
+                    };
+
+                    if target == DropTarget::Timeline
+                        && let Some(asset_id) = asset_id
+                        && let Some(asset) = this.session.project().asset(&asset_id).cloned()
+                    {
+                        let start_frame = if asset.kind == montage_core::MediaKind::Audio {
+                            next_audio_frame
+                        } else {
+                            next_video_frame
+                        };
+                        if let Some(duration_frames) =
+                            this.place_asset_on_timeline_at(asset_id, start_frame)
+                        {
+                            placed_count += 1;
+                            if asset.kind == montage_core::MediaKind::Audio {
+                                next_audio_frame = start_frame.saturating_add(duration_frames);
+                            } else {
+                                next_video_frame = start_frame.saturating_add(duration_frames);
+                            }
+                        }
+                    }
+                }
+
+                for sub_path in subtitle_paths {
+                    match montage_session::load_subtitle_file(&sub_path) {
+                        Ok(cues) => match montage_session::place_subtitle_cues(
+                            &mut this.session,
+                            &cues,
+                            None,
+                            52.0,
+                            None,
+                            0.0,
+                        ) {
+                            Ok((_tid, ids)) => {
+                                subtitle_cues_count += ids.len();
+                            }
+                            Err(e) => {
+                                failed_count += 1;
+                                last_error = Some(e.to_string());
+                            }
+                        },
+                        Err(e) => {
+                            failed_count += 1;
+                            last_error = Some(e.to_string());
+                        }
+                    }
+                }
+
+                if placed_count > 0 || subtitle_cues_count > 0 {
+                    this.refresh_preview(true);
+                }
+
+                let mut parts: Vec<String> = Vec::new();
+                if imported_count == 1
+                    && placed_count == 0
+                    && subtitle_cues_count == 0
+                    && let Some(name) = last_imported_name
+                {
+                    parts.push(format!("Imported {name}"));
+                } else {
+                    if imported_count > 0 {
+                        parts.push(format!("Imported {imported_count} media file(s)"));
+                    }
+                    if placed_count > 0 {
+                        parts.push(format!("placed {placed_count} clip(s) on timeline"));
+                    }
+                    if subtitle_cues_count > 0 {
+                        parts.push(format!("imported {subtitle_cues_count} subtitle(s)"));
+                    }
+                }
+                if duplicate_count > 0 && imported_count == 0 && placed_count == 0 {
+                    parts.push(format!("{duplicate_count} already in library"));
+                }
+                if unsupported_count > 0 {
+                    parts.push(format!("{unsupported_count} unsupported skipped"));
+                }
+                if failed_count > 0 {
+                    if let Some(err) = last_error {
+                        parts.push(format!("{failed_count} failed ({err})"));
+                    } else {
+                        parts.push(format!("{failed_count} failed"));
+                    }
+                }
+
+                if !parts.is_empty() {
+                    this.status_message = parts.join(" · ");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn poll_export_job(&mut self) -> bool {
         let Some(job) = self.export_job.as_ref() else {
             return false;
@@ -1029,6 +1488,7 @@ impl MontageApp {
         if self.export_job.is_some() {
             return;
         }
+        self.app_menu = None;
         self.export_dialog.ffmpeg_available = self.renderer.ffmpeg_paths().is_some();
         self.export_dialog.available_encoders = self.renderer.available_all_encoders();
         self.export_dialog.open = true;
@@ -1247,25 +1707,24 @@ impl MontageApp {
         cx.notify();
     }
 
-    fn action_add_asset_to_timeline(&mut self, asset_id: montage_core::AssetId, cx: &mut Context<Self>) {
-        let Some(asset) = self.session.project().asset(&asset_id).cloned() else {
-            return;
-        };
+    fn place_asset_on_timeline_at(
+        &mut self,
+        asset_id: montage_core::AssetId,
+        start_frame: u64,
+    ) -> Option<u64> {
+        let asset = self.session.project().asset(&asset_id)?.clone();
         let target_kind = if asset.kind == montage_core::MediaKind::Audio {
             TrackKind::Audio
         } else {
             TrackKind::Video
         };
-        let Some(track_id) = self
+        let track_id = self
             .session
             .project()
             .tracks
             .iter()
             .find(|t| t.kind == target_kind)
-            .map(|t| t.id.clone())
-        else {
-            return;
-        };
+            .map(|t| t.id.clone())?;
 
         let fps = self.session.project().canvas.fps;
         let duration_frames = secs_to_frames(asset.duration_secs, fps).max(1);
@@ -1276,7 +1735,7 @@ impl MontageApp {
                 asset_id,
                 source_in_frame: 0,
             },
-            start_frame: self.session.playhead_frame(),
+            start_frame,
             duration_frames,
             transform: Transform2D::default(),
             color: ColorGrade::default(),
@@ -1295,14 +1754,40 @@ impl MontageApp {
             .is_ok()
         {
             self.session.select_clip(Some(cid));
+            Some(duration_frames)
+        } else {
+            None
+        }
+    }
+
+    fn action_add_asset_to_timeline(
+        &mut self,
+        asset_id: montage_core::AssetId,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .session
+            .project()
+            .asset(&asset_id)
+            .map(|a| a.name.clone());
+        let start_frame = self.session.playhead_frame();
+        if self
+            .place_asset_on_timeline_at(asset_id, start_frame)
+            .is_some()
+        {
             self.refresh_preview(true);
-            self.status_message = format!("Placed {}", asset.name);
+            if let Some(name) = name {
+                self.status_message = format!("Placed {name}");
+            }
         }
         cx.notify();
     }
 
     fn action_split_clip_at(&mut self, clip_id: ClipId, at_frame: u64, cx: &mut Context<Self>) {
-        match self.session.apply(EditCommand::SplitClip { clip_id, at_frame }) {
+        match self
+            .session
+            .apply(EditCommand::SplitClip { clip_id, at_frame })
+        {
             Ok(_) => {
                 self.refresh_preview(true);
                 self.status_message = format!("Split clip at frame {at_frame}");
@@ -1412,6 +1897,7 @@ impl MontageApp {
     ) {
         self.session.select_clip(Some(clip_id.clone()));
         self.drag = None;
+        self.app_menu = None;
         self.context_menu_nonce = self.context_menu_nonce.wrapping_add(1);
         self.clip_context_menu = Some(ClipContextMenuState {
             nonce: self.context_menu_nonce,
@@ -1469,7 +1955,10 @@ impl MontageApp {
             cx,
             async move {
                 rfd::AsyncFileDialog::new()
-                    .add_filter("Portrait (PSD / Image)", &["psd", "png", "webp", "jpg", "jpeg"])
+                    .add_filter(
+                        "Portrait (PSD / Image)",
+                        &["psd", "png", "webp", "jpg", "jpeg"],
+                    )
                     .pick_file()
                     .await
             },
@@ -1604,7 +2093,11 @@ impl MontageApp {
     }
 
     fn action_delete_clip(&mut self, clip_id: ClipId, cx: &mut Context<Self>) {
-        if self.session.apply(EditCommand::DeleteClip { clip_id }).is_ok() {
+        if self
+            .session
+            .apply(EditCommand::DeleteClip { clip_id })
+            .is_ok()
+        {
             self.refresh_preview(true);
             self.status_message = "Deleted clip".into();
         }
@@ -1978,8 +2471,8 @@ impl MontageApp {
             } => {
                 if current_start != original_start || current_duration != original_duration {
                     let delta = current_start as i64 - original_start as i64;
-                    let new_source_in = original_source_in
-                        .map(|s| (s as i64 + delta).max(0) as u64);
+                    let new_source_in =
+                        original_source_in.map(|s| (s as i64 + delta).max(0) as u64);
                     if self
                         .session
                         .apply(EditCommand::TrimClip {
@@ -2064,13 +2557,13 @@ impl MontageApp {
             }
             return;
         }
-
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
 
         // Command palette toggle shortcuts work regardless of whether the palette is open.
         if ctrl && ((shift && key == "p") || (!shift && key == "k")) {
+            self.app_menu = None;
             self.toggle_palette(window, cx);
             return;
         }
@@ -2083,6 +2576,49 @@ impl MontageApp {
             return;
         }
 
+        if let Some(open) = self.app_menu {
+            let sections = self.app_menu_sections();
+            match key {
+                "escape" => self.close_app_menu(cx),
+                "left" => {
+                    let next = stepped_section(sections.len(), open.section, -1);
+                    self.select_app_menu_section(next, cx);
+                }
+                "right" => {
+                    let next = stepped_section(sections.len(), open.section, 1);
+                    self.select_app_menu_section(next, cx);
+                }
+                "up" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let next = stepped_row(&section.rows, open.highlighted, -1);
+                        self.set_app_menu_highlight(open.section, next, cx);
+                    }
+                }
+                "down" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let next = stepped_row(&section.rows, open.highlighted, 1);
+                        self.set_app_menu_highlight(open.section, next, cx);
+                    }
+                }
+                "enter" | "space" => {
+                    if let Some(section) = sections.get(open.section) {
+                        let target = open
+                            .highlighted
+                            .or_else(|| stepped_row(&section.rows, None, 1));
+                        if let Some(MenuRow::Command {
+                            action,
+                            enabled: true,
+                            ..
+                        }) = target.and_then(|idx| section.rows.get(idx))
+                        {
+                            self.execute_app_menu_action(*action, cx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         let Some(command) = self.keymap.match_command(&event.keystroke) else {
             return;
         };
@@ -2093,20 +2629,8 @@ impl MontageApp {
             CommandId::SaveProject => self.action_save_project(cx),
             CommandId::ExportVideo => self.action_export_video(cx),
             CommandId::OpenSettings => self.open_settings(SettingsTab::General, cx),
-            CommandId::Undo => {
-                if let Some(lbl) = self.session.undo() {
-                    self.refresh_preview(true);
-                    self.status_message = format!("Undid: {lbl}");
-                    cx.notify();
-                }
-            }
-            CommandId::Redo => {
-                if let Some(lbl) = self.session.redo() {
-                    self.refresh_preview(true);
-                    self.status_message = format!("Redid: {lbl}");
-                    cx.notify();
-                }
-            }
+            CommandId::Undo => self.action_undo(cx),
+            CommandId::Redo => self.action_redo(cx),
             CommandId::CopyClip => {
                 if let Some(cid) = self.session.selected_clip_id().cloned() {
                     self.action_copy_clip(&cid, cx);
@@ -2167,22 +2691,7 @@ impl MontageApp {
                     }
                 }
             }
-            CommandId::AddMarker => {
-                let frame = self.session.playhead_frame();
-                let count = self.session.project().markers.len() + 1;
-                if self
-                    .session
-                    .apply(EditCommand::AddMarker {
-                        frame,
-                        label: format!("M{count}"),
-                        color: [1.0, 0.78, 0.2, 1.0],
-                    })
-                    .is_ok()
-                {
-                    self.status_message = format!("Added marker M{count} at frame {frame}");
-                    cx.notify();
-                }
-            }
+            CommandId::AddMarker => self.action_add_marker(cx),
             CommandId::ZoomIn => {
                 self.timeline_axis.zoom_by(1.25, px(0.));
                 cx.notify();
@@ -2213,7 +2722,8 @@ impl MontageApp {
             } else {
                 -delta.1
             };
-            let delta_units = f64::from(dx) / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
+            let delta_units =
+                f64::from(dx) / f64::from(self.timeline_axis.pixels_per_unit.max(1.0));
             self.timeline_axis.scroll_units =
                 (self.timeline_axis.scroll_units + delta_units).max(0.0);
         }
@@ -2245,6 +2755,9 @@ impl Render for MontageApp {
             None => (self.tr(Key::AgentLiveIdle), false, false),
         };
 
+        let undo_shortcut = self.keymap.primary_display(CommandId::Undo);
+        let redo_shortcut = self.keymap.primary_display(CommandId::Redo);
+        let titlebar_menus = render_titlebar_menus(self, window, cx);
         let title_bar = TitleBar::new()
             .app_icon(IconSource::image(crate::APP_ICON))
             .leading(
@@ -2253,96 +2766,34 @@ impl Render for MontageApp {
                     .items_center()
                     .gap(px(4.))
                     .child(
-                        Button::new("btn-new", self.tr(Key::MenuNewProject))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("application-menu", IconName::Menu)
+                            .ghost()
                             .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_new_project(cx))),
+                            .selected(self.app_menu.is_some_and(|open| !open.from_titlebar))
+                            .tooltip(self.tr(Key::MenuApplicationMenu))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_app_menu(cx))),
                     )
                     .child(
-                        Button::new("btn-open", self.tr(Key::MenuOpenProject))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_open_project(cx))),
-                    )
-                    .child(
-                        Button::new("btn-save", self.tr(Key::MenuSave))
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_save_project(cx))),
-                    )
-                    .child(
-                        Button::new("btn-undo", self.tr(Key::MenuUndo))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("btn-undo", IconName::Undo)
+                            .ghost()
                             .size(ControlSize::Small)
                             .disabled(!self.session.can_undo())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(lbl) = this.session.undo() {
-                                    this.refresh_preview(true);
-                                    this.status_message = format!("Undid: {lbl}");
-                                    cx.notify();
-                                }
-                            })),
+                            .tooltip(self.tr(Key::MenuUndo))
+                            .shortcut(undo_shortcut)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_undo(cx))),
                     )
                     .child(
-                        Button::new("btn-redo", self.tr(Key::MenuRedo))
-                            .variant(ButtonVariant::Ghost)
+                        Button::icon_only("btn-redo", IconName::Redo)
+                            .ghost()
                             .size(ControlSize::Small)
                             .disabled(!self.session.can_redo())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(lbl) = this.session.redo() {
-                                    this.refresh_preview(true);
-                                    this.status_message = format!("Redid: {lbl}");
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                            .tooltip(self.tr(Key::MenuRedo))
+                            .shortcut(redo_shortcut)
+                            .on_click(cx.listener(|this, _, _, cx| this.action_redo(cx))),
+                    )
+                    .children(titlebar_menus),
             )
-            .title(title_text)
-            .trailing(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        LiveIndicator::new("mcp-live-indicator", live_label)
-                            .active(live_active)
-                            .tone(if live_connected {
-                                Tone::Success
-                            } else {
-                                Tone::Neutral
-                            }),
-                    )
-                    .child(
-                        Button::new("btn-palette", format_shortcut("secondary-shift-p"))
-                            .icon(IconName::Search)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_palette(window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-settings", self.tr(Key::SettingsTitle))
-                            .icon(IconName::Settings)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_settings(SettingsTab::General, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("btn-theme", "Theme")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_appearance(cx))),
-                    )
-                    .child(
-                        Button::new("btn-export", self.tr(Key::MenuExportVideo))
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.action_export_video(cx))),
-                    ),
-            );
+            .title(title_text);
 
         // Left pane: Media Library
         let media_panel = self.render_media_panel(cx);
@@ -2387,15 +2838,30 @@ impl Render for MontageApp {
         let status_bar = StatusBar::new()
             .message(self.status_message.clone())
             .trailing(
-                Label::new(format!(
-                    "{}×{} · {:.2} fps · {}",
-                    project.canvas.width,
-                    project.canvas.height,
-                    fps.to_f64(),
-                    tc
-                ))
-                .size(TextSize::XSmall)
-                .color(TextColor::Muted),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        LiveIndicator::new("mcp-live-indicator", live_label)
+                            .active(live_active)
+                            .tone(if live_connected {
+                                Tone::Success
+                            } else {
+                                Tone::Neutral
+                            }),
+                    )
+                    .child(
+                        Label::new(format!(
+                            "{}×{} · {:.2} fps · {}",
+                            project.canvas.width,
+                            project.canvas.height,
+                            fps.to_f64(),
+                            tc
+                        ))
+                        .size(TextSize::XSmall)
+                        .color(TextColor::Muted),
+                    ),
             );
 
         let export_dialog = render_export_dialog(self, window, cx);
@@ -2408,11 +2874,21 @@ impl Render for MontageApp {
             .text_color(theme.colors.text)
             .child(
                 div()
+                    .id("montage-workspace-root")
                     .relative()
                     .size_full()
                     .flex()
                     .flex_col()
                     .track_focus(&self.root_focus)
+                    .on_drag_move::<ExternalPaths>(cx.listener(
+                        |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                            let has_supported = has_any_droppable_candidate(event.drag(cx).paths());
+                            this.update_external_drag_hover(has_supported, DropTarget::Library, cx);
+                        },
+                    ))
+                    .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.handle_external_drop(paths, DropTarget::Library, cx);
+                    }))
                     .on_key_down(cx.listener(|this, event, window, cx| {
                         this.handle_key_down(event, window, cx);
                     }))
@@ -2449,14 +2925,78 @@ impl Render for MontageApp {
                             .child(timeline_panel),
                     )
                     .child(status_bar)
+                    .when_some(render_app_menu(self, window, cx), |el, menu| el.child(menu))
                     .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
                     .when_some(export_dialog, |el, dialog| el.child(dialog))
-                    .when_some(self.render_palette(cx), |el, palette| el.child(palette)),
+                    .when_some(self.render_palette(cx), |el, palette| el.child(palette))
+                    .when_some(self.render_drop_overlay(cx), |el, overlay| {
+                        el.child(overlay)
+                    }),
             )
     }
 }
 
 impl MontageApp {
+    /// Renders a non-blocking Glass overlay while external files are dragged over the window.
+    fn render_drop_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let drag = self.external_drag?;
+        let theme = cx.theme().clone();
+        let (title, subtitle, border_color, icon_color) = if !drag.has_supported {
+            (
+                self.tr(Key::MediaDropUnsupportedTitle),
+                self.tr(Key::MediaDropUnsupportedHint),
+                theme.colors.warning,
+                theme.colors.warning,
+            )
+        } else {
+            let title = match drag.target {
+                DropTarget::Library => self.tr(Key::MediaDropLibraryTitle),
+                DropTarget::Timeline => self.tr(Key::MediaDropTimelineTitle),
+            };
+            (
+                title,
+                self.tr(Key::MediaDropSupportedHint),
+                theme.colors.accent,
+                theme.colors.accent,
+            )
+        };
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.colors.background.opacity(0.55))
+                .p(px(24.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(10.))
+                        .px(px(32.))
+                        .py(px(24.))
+                        .rounded(theme.shape.radius_lg)
+                        .bg(theme.colors.overlay)
+                        .border_2()
+                        .border_color(border_color)
+                        .shadow(theme.elevation.high.clone())
+                        .child(Icon::new(IconName::Folder).size(px(32.)).color(icon_color))
+                        .child(Label::new(title).size(TextSize::Large))
+                        .child(
+                            Label::new(subtitle)
+                                .size(TextSize::Small)
+                                .color(TextColor::Muted),
+                        ),
+                ),
+        )
+    }
     /// Renders the modal command palette overlay above the workspace.
     fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         if !self.palette_open {
@@ -2467,9 +3007,7 @@ impl MontageApp {
         let query = self.palette_input.read(cx).text().to_string();
         let query_empty = query.is_empty();
         let found = palette::matches(&entries, &query);
-        let selected = self
-            .palette_selected
-            .min(found.len().saturating_sub(1));
+        let selected = self.palette_selected.min(found.len().saturating_sub(1));
         let window = palette::visible_window(found.len(), selected, VISIBLE_ROWS);
 
         let rows: Vec<gpui::AnyElement> = found[window.clone()]
@@ -2647,11 +3185,12 @@ impl MontageApp {
 
 impl MontageApp {
     fn render_media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
         let mut list = div().flex().flex_col().gap(px(4.));
         if self.session.project().assets.is_empty() {
             list = list.child(
-                EmptyState::new(IconName::Folder, "No media imported")
-                    .description("Import video, image, or audio files, or add a text/color clip."),
+                EmptyState::new(IconName::Folder, self.tr(Key::MediaEmptyTitle))
+                    .description(self.tr(Key::MediaEmptyDescription)),
             );
         } else {
             for (idx, asset) in self.session.project().assets.iter().enumerate() {
@@ -2668,8 +3207,7 @@ impl MontageApp {
         }
 
         let mut card = Card::new()
-            .w(px(260.))
-            .flex_shrink_0()
+            .w_full()
             .h_full()
             .p(px(12.))
             .flex()
@@ -2717,7 +3255,18 @@ impl MontageApp {
             );
         }
 
-        card.child(div().flex_1().overflow_hidden().child(list))
+        let accent = theme.colors.accent;
+        let accent_wash = theme.colors.accent_wash;
+        div()
+            .id("media-drop-zone")
+            .w(px(260.))
+            .flex_shrink_0()
+            .h_full()
+            .rounded(theme.shape.radius_md)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_1().border_color(accent).bg(accent_wash)
+            })
+            .child(card.child(div().flex_1().overflow_hidden().child(list)))
     }
 
     fn render_preview_panel(&self, tc: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2932,22 +3481,19 @@ impl MontageApp {
                             })),
                     )
                     .child(
-                        Button::new(
-                            "btn-play",
-                            if self.playing { "Pause" } else { "Play" },
-                        )
-                        .variant(ButtonVariant::Secondary)
-                        .size(ControlSize::Small)
-                        .icon(if self.playing {
-                            IconName::Pause
-                        } else {
-                            IconName::Play
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let next = !this.playing;
-                            this.set_playing(next);
-                            cx.notify();
-                        })),
+                        Button::new("btn-play", if self.playing { "Pause" } else { "Play" })
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Small)
+                            .icon(if self.playing {
+                                IconName::Pause
+                            } else {
+                                IconName::Play
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = !this.playing;
+                                this.set_playing(next);
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("btn-next-frame", ">")
@@ -3030,7 +3576,15 @@ impl MontageApp {
             .flex_col()
             .gap(px(8.))
             .child(tabs)
-            .child(div().flex_1().w_full().min_w(px(0.)).min_h(px(0.)).overflow_hidden().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(body),
+            )
     }
 
     fn sync_text_input(&mut self, cx: &mut Context<Self>) {
@@ -3044,7 +3598,8 @@ impl MontageApp {
             && let ClipSource::Text(ref overlay) = clip.source
         {
             let text = overlay.text.clone();
-            self.text_input.update(cx, |input, cx| input.set_text(text, cx));
+            self.text_input
+                .update(cx, |input, cx| input.set_text(text, cx));
         }
     }
 
@@ -3348,7 +3903,8 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| {
                                         let mut fx = c.effects;
-                                        fx.chroma_key = Some(montage_core::ChromaKey::green_screen());
+                                        fx.chroma_key =
+                                            Some(montage_core::ChromaKey::green_screen());
                                         EditCommand::UpdateClipEffects {
                                             clip_id: c.id.clone(),
                                             effects: fx,
@@ -3366,7 +3922,8 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| {
                                         let mut fx = c.effects;
-                                        fx.chroma_key = Some(montage_core::ChromaKey::blue_screen());
+                                        fx.chroma_key =
+                                            Some(montage_core::ChromaKey::blue_screen());
                                         EditCommand::UpdateClipEffects {
                                             clip_id: c.id.clone(),
                                             effects: fx,
@@ -3383,34 +3940,36 @@ impl MontageApp {
                     .flex()
                     .flex_wrap()
                     .gap(px(4.))
-                    .children([
-                        ("spd-05", "0.5x", 0.5_f32),
-                        ("spd-10", "1x", 1.0_f32),
-                        ("spd-15", "1.5x", 1.5_f32),
-                        ("spd-20", "2x", 2.0_f32),
-                        ("spd-40", "4x", 4.0_f32),
-                    ]
-                    .into_iter()
-                    .map(|(id, label, spd)| {
-                        let active = (clip.speed - spd).abs() < 0.05;
-                        Button::new(id, label)
-                            .size(ControlSize::Small)
-                            .variant(if active {
-                                ButtonVariant::Primary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.adjust_selected_clip(
-                                    |c| EditCommand::UpdateClipSpeed {
-                                        clip_id: c.id.clone(),
-                                        speed: spd,
-                                        adjust_duration: true,
-                                    },
-                                    cx,
-                                );
-                            }))
-                    }))
+                    .children(
+                        [
+                            ("spd-05", "0.5x", 0.5_f32),
+                            ("spd-10", "1x", 1.0_f32),
+                            ("spd-15", "1.5x", 1.5_f32),
+                            ("spd-20", "2x", 2.0_f32),
+                            ("spd-40", "4x", 4.0_f32),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, spd)| {
+                            let active = (clip.speed - spd).abs() < 0.05;
+                            Button::new(id, label)
+                                .size(ControlSize::Small)
+                                .variant(if active {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.adjust_selected_clip(
+                                        |c| EditCommand::UpdateClipSpeed {
+                                            clip_id: c.id.clone(),
+                                            speed: spd,
+                                            adjust_duration: true,
+                                        },
+                                        cx,
+                                    );
+                                }))
+                        }),
+                    )
                     .child(
                         Button::new("btn-freeze-frame", "Freeze 2s")
                             .size(ControlSize::Small)
@@ -3473,7 +4032,9 @@ impl MontageApp {
                                 this.adjust_selected_clip(
                                     |c| EditCommand::UpdateClipAnimation {
                                         clip_id: c.id.clone(),
-                                        animation: montage_core::ClipAnimation::slide_up_in(15, 48.0),
+                                        animation: montage_core::ClipAnimation::slide_up_in(
+                                            15, 48.0,
+                                        ),
                                     },
                                     cx,
                                 );
@@ -3769,7 +4330,12 @@ impl MontageApp {
         let portrait_info = characters
             .get(selected_idx)
             .and_then(|c| c.portrait_path.as_ref())
-            .map(|p| format!("Portrait: {}", p.file_name().unwrap_or_default().to_string_lossy()))
+            .map(|p| {
+                format!(
+                    "Portrait: {}",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                )
+            })
             .unwrap_or_else(|| "Portrait: None".into());
 
         div()
@@ -4029,7 +4595,9 @@ impl MontageApp {
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
                             .disabled(self.session.selected_clip_id().is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.action_delete_selected(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.action_delete_selected(cx)),
+                            ),
                     ),
             )
             .child(
@@ -4275,11 +4843,7 @@ impl MontageApp {
                             for peak in peaks {
                                 let bar_h = (peak * 28.0).clamp(2.0, 28.0);
                                 row = row.child(
-                                    div()
-                                        .flex_1()
-                                        .h(px(bar_h))
-                                        .rounded(px(1.))
-                                        .bg(bar_color),
+                                    div().flex_1().h(px(bar_h)).rounded(px(1.)).bg(bar_color),
                                 );
                             }
                             row
@@ -4430,31 +4994,53 @@ impl MontageApp {
             );
         }
 
-        Card::new()
+        let accent = theme.colors.accent;
+        let accent_wash = theme.colors.accent_wash;
+        div()
+            .id("timeline-drop-zone")
             .h(px(260.))
             .flex_shrink_0()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .on_scroll_wheel(cx.listener(|this, event, _, cx| {
-                this.handle_timeline_wheel(event, cx);
+            .rounded(theme.shape.radius_md)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_1().border_color(accent).bg(accent_wash)
+            })
+            .on_drag_move::<ExternalPaths>(cx.listener(
+                |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        let has_supported = has_any_droppable_candidate(event.drag(cx).paths());
+                        this.update_external_drag_hover(has_supported, DropTarget::Timeline, cx);
+                    }
+                },
+            ))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_external_drop(paths, DropTarget::Timeline, cx);
             }))
-            .child(toolbar)
             .child(
-                div()
+                Card::new()
+                    .size_full()
+                    .p(px(12.))
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .gap(px(6.))
-                    .child(div().w(px(200.)).flex_shrink_0())
-                    .child(ruler),
-            )
-            .child(
-                div()
-                    .id("tracks-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(tracks_col),
+                    .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                        this.handle_timeline_wheel(event, cx);
+                    }))
+                    .child(toolbar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.))
+                            .child(div().w(px(200.)).flex_shrink_0())
+                            .child(ruler),
+                    )
+                    .child(
+                        div()
+                            .id("tracks-scroll")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .child(tracks_col),
+                    ),
             )
     }
 
@@ -4556,13 +5142,14 @@ impl MontageApp {
             )
             .separator()
             .item(
-                MenuItem::new("ctx-jump-start", self.tr(Key::TimelineJumpToStart))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                MenuItem::new("ctx-jump-start", self.tr(Key::TimelineJumpToStart)).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.set_playing(false);
                         this.session.seek(clip_start);
                         this.refresh_preview(false);
                         cx.notify();
-                    })),
+                    }),
+                ),
             )
             .item(
                 MenuItem::new("ctx-show-inspector", self.tr(Key::TimelineShowInInspector))

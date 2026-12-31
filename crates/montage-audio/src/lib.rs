@@ -163,10 +163,8 @@ pub fn mix_project_audio(
                 let threshold_lin = 10.0_f32.powf(duck.threshold_db.clamp(-80.0, 0.0) / 20.0);
                 let target_gain = 10.0_f32.powf(duck.reduction_db.clamp(-48.0, 0.0) / 20.0);
                 let sr_f = sample_rate.max(1) as f32;
-                let attack_coeff =
-                    (-1.0 / ((duck.attack_ms.max(1.0) / 1000.0) * sr_f)).exp();
-                let release_coeff =
-                    (-1.0 / ((duck.release_ms.max(5.0) / 1000.0) * sr_f)).exp();
+                let attack_coeff = (-1.0 / ((duck.attack_ms.max(1.0) / 1000.0) * sr_f)).exp();
+                let release_coeff = (-1.0 / ((duck.release_ms.max(5.0) / 1000.0) * sr_f)).exp();
 
                 // Evaluate sidechain peak in 5ms windows for stability, then smooth gain per sample.
                 let win = ((sample_rate as f32 * 0.005).round() as usize).max(1);
@@ -229,7 +227,9 @@ pub fn compute_waveform_peaks(stereo_pcm: &[f32], num_bins: usize) -> Vec<f32> {
     let mut peaks = vec![0.0_f32; num_bins];
     for (bin, out) in peaks.iter_mut().enumerate() {
         let start = (bin * total_frames) / num_bins;
-        let end = (((bin + 1) * total_frames) / num_bins).max(start + 1).min(total_frames);
+        let end = (((bin + 1) * total_frames) / num_bins)
+            .max(start + 1)
+            .min(total_frames);
         let mut peak = 0.0_f32;
         for f in start..end {
             let v = stereo_pcm[f * 2].abs().max(stereo_pcm[f * 2 + 1].abs());
@@ -498,7 +498,10 @@ mod tests {
         let mixed = mix_project_audio(&project, &map, 48_000);
         // At t=0.1s (before voice), BGM should remain at 0.4
         let before = mixed[4_800 * 2];
-        assert!((before - 0.4).abs() < 0.02, "expected ~0.4 before voice, got {before}");
+        assert!(
+            (before - 0.4).abs() < 0.02,
+            "expected ~0.4 before voice, got {before}"
+        );
         // At t=1.0s (during voice), BGM is ducked to ~0.4 * 0.25 = 0.10, plus voice 0.30 = ~0.40 (much lower than unducked 0.70!)
         let during = mixed[48_000 * 2];
         assert!(during < 0.45, "expected ducked sum < 0.45, got {during}");

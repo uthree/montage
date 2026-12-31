@@ -3,13 +3,19 @@ _language = { variant = "Japanese", endonym = "日本語" }
 app_name = "Montage"
 
 [menu]
+application_menu = "メニュー"
 file = "ファイル"
+edit = "編集"
+view = "表示"
 new_project = "新規プロジェクト"
 open_project = "プロジェクトを開く"
 save = "保存"
 save_as = "名前を付けて保存"
 import_media = "メディアを読み込む"
+import_srt = "字幕 (SRT) を読み込む"
 export_video = "動画を書き出す"
+settings = "設定..."
+toggle_theme = "ダーク / ライトテーマ切替"
 undo = "元に戻す"
 redo = "やり直す"
 
@@ -20,6 +26,17 @@ inspector = "インスペクタ"
 dialogue = "セリフ"
 agent = "エージェント"
 timeline = "タイムライン"
+
+[media]
+empty_title = "メディアがまだありません"
+empty_description = "動画・画像・音声・字幕ファイルをここにドラッグ＆ドロップするか、「メディアを読み込む」から追加します。"
+drop_library_title = "ドロップしてメディアライブラリに追加"
+drop_timeline_title = "ドロップしてタイムラインに追加"
+drop_supported_hint = "動画・画像・音声・字幕（.srt / .vtt）に対応"
+drop_unsupported_title = "対応していないファイル形式です"
+drop_unsupported_hint = "動画・画像・音声・字幕（.srt / .vtt）ファイルをドロップしてください。"
+drop_importing = "{count} 件の素材を読み込み中..."
+drop_no_supported = "ドロップされたファイルの中に素材として使えるファイルがありませんでした。"
 
 [timeline]
 add_video_track = "ビデオトラック追加"

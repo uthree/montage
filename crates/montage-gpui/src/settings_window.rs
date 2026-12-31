@@ -133,31 +133,35 @@ impl SettingsWindow {
         let keymap = Keymap::from_overrides(&settings.keymap);
 
         let search_input = cx.new(TextInput::new);
-        let _search_sub = cx.subscribe(&search_input, |this, input, event: &TextInputEvent, cx| {
-            match event {
-                TextInputEvent::Changed => {
-                    this.search_query = input.read(cx).text().to_string();
-                    this.capturing = None;
-                    cx.notify();
-                }
-                TextInputEvent::Cancel => {
-                    this.search_query.clear();
-                    input.update(cx, |inp, cx| inp.set_text("", cx));
-                    cx.notify();
-                }
-                _ => {}
-            }
-        });
+        let _search_sub =
+            cx.subscribe(
+                &search_input,
+                |this, input, event: &TextInputEvent, cx| match event {
+                    TextInputEvent::Changed => {
+                        this.search_query = input.read(cx).text().to_string();
+                        this.capturing = None;
+                        cx.notify();
+                    }
+                    TextInputEvent::Cancel => {
+                        this.search_query.clear();
+                        input.update(cx, |inp, cx| inp.set_text("", cx));
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
 
         let voice_url_input = cx.new(TextInput::new);
         let initial_url = settings.voice.endpoint_url.clone();
         voice_url_input.update(cx, |inp, cx| inp.set_text(initial_url, cx));
-        let _voice_url_sub =
-            cx.subscribe(&voice_url_input, |this, _input, event: &TextInputEvent, cx| {
+        let _voice_url_sub = cx.subscribe(
+            &voice_url_input,
+            |this, _input, event: &TextInputEvent, cx| {
                 if matches!(event, TextInputEvent::Submit) {
                     this.apply_voice_url_from_input(cx);
                 }
-            });
+            },
+        );
 
         let mut agent_cli_inputs = Vec::with_capacity(CLI_PATH_SPECS.len());
         let mut _agent_subs = Vec::with_capacity(CLI_PATH_SPECS.len() + 1);
@@ -232,8 +236,7 @@ impl SettingsWindow {
         self.tab = tab;
         self.capturing = None;
         self.search_query.clear();
-        self.search_input
-            .update(cx, |inp, cx| inp.set_text("", cx));
+        self.search_input.update(cx, |inp, cx| inp.set_text("", cx));
         window.activate_window();
         cx.notify();
     }
@@ -282,9 +285,9 @@ impl SettingsWindow {
                 };
                 let status = cx
                     .background_executor()
-                    .spawn(async move {
-                        VoicevoxSupervisor::global().status(&url, exec.as_deref())
-                    })
+                    .spawn(
+                        async move { VoicevoxSupervisor::global().status(&url, exec.as_deref()) },
+                    )
                     .await;
                 let updated = this.update(cx, |view, cx| {
                     if view.voice_engine_status.as_ref() != Some(&status) {
@@ -347,7 +350,10 @@ impl SettingsWindow {
     fn check_voice_connection(&mut self, cx: &mut Context<Self>) {
         self.apply_voice_url_from_input(cx);
         let url = self.settings.voice.effective_url();
-        self.voice_check_message = Some((t(Key::SettingsVoiceEngineChecking, self.language).into(), false));
+        self.voice_check_message = Some((
+            t(Key::SettingsVoiceEngineChecking, self.language).into(),
+            false,
+        ));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -360,10 +366,8 @@ impl SettingsWindow {
                     Ok((version, speakers)) => {
                         let count = speakers.len();
                         view.voice_speakers = speakers;
-                        view.voice_check_message = Some((
-                            format!("Connected: v{version} ({count} speakers)"),
-                            false,
-                        ));
+                        view.voice_check_message =
+                            Some((format!("Connected: v{version} ({count} speakers)"), false));
                     }
                     Err(err) => {
                         view.voice_speakers.clear();
@@ -396,7 +400,8 @@ impl SettingsWindow {
             let val = input.read(cx).text().trim().to_string();
             self.settings.agent.cli_paths.set(spec.key, val);
         }
-        self.settings.agent.custom_prompt = self.agent_prompt_input.read(cx).text().trim().to_string();
+        self.settings.agent.custom_prompt =
+            self.agent_prompt_input.read(cx).text().trim().to_string();
         self.commit_settings(cx);
     }
 
@@ -544,58 +549,56 @@ impl SettingsWindow {
             .p(theme.spacing.sm)
             .gap(theme.spacing.xxs)
             .child(
-                div()
-                    .pb(theme.spacing.sm)
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(theme.shape.radius_sm)
-                            .bg(theme.colors.background)
-                            .border_1()
-                            .border_color(theme.colors.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                Icon::new(IconName::Search)
-                                    .size(px(14.))
-                                    .color(theme.colors.text_muted),
+                div().pb(theme.spacing.sm).child(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(theme.shape.radius_sm)
+                        .bg(theme.colors.background)
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(IconName::Search)
+                                .size(px(14.))
+                                .color(theme.colors.text_muted),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.search_input.clone())
+                                .when(self.search_query.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .text_color(theme.colors.text_muted)
+                                            .child(self.tr(Key::SettingsSearchPlaceholder)),
+                                    )
+                                }),
+                        )
+                        .when(!self.search_query.is_empty(), |row| {
+                            row.child(
+                                Button::icon_only("clear-settings-search", IconName::Close)
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search_query.clear();
+                                        this.search_input
+                                            .update(cx, |inp, cx| inp.set_text("", cx));
+                                        cx.notify();
+                                    })),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.search_input.clone())
-                                    .when(self.search_query.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .flex()
-                                                .items_center()
-                                                .text_xs()
-                                                .text_color(theme.colors.text_muted)
-                                                .child(self.tr(Key::SettingsSearchPlaceholder)),
-                                        )
-                                    }),
-                            )
-                            .when(!self.search_query.is_empty(), |row| {
-                                row.child(
-                                    Button::icon_only("clear-settings-search", IconName::Close)
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ControlSize::Small)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.search_query.clear();
-                                            this.search_input
-                                                .update(cx, |inp, cx| inp.set_text("", cx));
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    ),
+                        }),
+                ),
             )
             .child(item(
                 "tab-general",
@@ -692,14 +695,16 @@ impl SettingsWindow {
                             ],
                             lang_selected,
                         )
-                        .on_select(cx.listener(|this, idx: &usize, _, cx| {
+                        .on_select(cx.listener(
+                            |this, idx: &usize, _, cx| {
                                 this.settings.language = match *idx {
                                     1 => Some(Language::English),
                                     2 => Some(Language::Japanese),
                                     _ => None,
                                 };
                                 this.commit_settings(cx);
-                            })),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -714,68 +719,73 @@ impl SettingsWindow {
                             ],
                             theme_selected,
                         )
-                        .on_select(cx.listener(|this, idx: &usize, _, cx| {
+                        .on_select(cx.listener(
+                            |this, idx: &usize, _, cx| {
                                 this.settings.appearance = if *idx == 1 {
                                     ThemeAppearance::Light
                                 } else {
                                     ThemeAppearance::Dark
                                 };
                                 this.commit_settings(cx);
-                            })),
+                            },
+                        )),
                     ),
             );
 
-        let media_group = FormGroup::new(self.tr(Key::SettingsGeneralMediaGroup))
-            .child(
-                FormField::new(self.tr(Key::SettingsFfmpegPath))
-                    .description(self.tr(Key::SettingsFfmpegHelp))
-                    .note(format!(
-                        "{}: {encoder_list}",
-                        t(Key::SettingsFfmpegEncoders, self.language)
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if ffmpeg_probe.is_some() {
-                                        theme.colors.text
-                                    } else {
-                                        theme.colors.text_muted
-                                    })
-                                    .child(ffmpeg_display),
-                            )
-                            .child(
-                                Button::new("ffmpeg-choose", self.tr(Key::SettingsChoose))
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ControlSize::Small)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pick_file("Select ffmpeg executable", cx, |this, path, cx| {
+        let media_group = FormGroup::new(self.tr(Key::SettingsGeneralMediaGroup)).child(
+            FormField::new(self.tr(Key::SettingsFfmpegPath))
+                .description(self.tr(Key::SettingsFfmpegHelp))
+                .note(format!(
+                    "{}: {encoder_list}",
+                    t(Key::SettingsFfmpegEncoders, self.language)
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if ffmpeg_probe.is_some() {
+                                    theme.colors.text
+                                } else {
+                                    theme.colors.text_muted
+                                })
+                                .child(ffmpeg_display),
+                        )
+                        .child(
+                            Button::new("ffmpeg-choose", self.tr(Key::SettingsChoose))
+                                .variant(ButtonVariant::Secondary)
+                                .size(ControlSize::Small)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_file(
+                                        "Select ffmpeg executable",
+                                        cx,
+                                        |this, path, cx| {
                                             this.settings.ffmpeg_path = Some(path);
                                             this.commit_settings(cx);
-                                        });
+                                        },
+                                    );
+                                })),
+                        )
+                        .when(self.settings.ffmpeg_path.is_some(), |row| {
+                            row.child(
+                                Button::new("ffmpeg-clear", self.tr(Key::SettingsClear))
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Small)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.ffmpeg_path = None;
+                                        this.commit_settings(cx);
                                     })),
                             )
-                            .when(self.settings.ffmpeg_path.is_some(), |row| {
-                                row.child(
-                                    Button::new("ffmpeg-clear", self.tr(Key::SettingsClear))
-                                        .variant(ButtonVariant::Ghost)
-                                        .size(ControlSize::Small)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.settings.ffmpeg_path = None;
-                                            this.commit_settings(cx);
-                                        })),
-                                )
-                            }),
-                    ),
-            );
+                        }),
+                ),
+        );
 
         div()
             .flex()
@@ -797,19 +807,21 @@ impl SettingsWindow {
             .into_iter()
             .map(|kind| Segment::label(kind.display_name()))
             .collect();
-        let preset_control = SegmentedControl::new("voice-backend-preset", preset_segments, preset_idx)
-            .on_select(cx.listener(|this, idx: &usize, _, cx| {
-                if let Some(&kind) = VoiceBackendKind::ALL.get(*idx) {
-                    this.settings.voice.backend = kind;
-                    if kind != VoiceBackendKind::Custom {
-                        let url = kind.default_url().to_string();
-                        this.settings.voice.endpoint_url = url.clone();
-                        this.voice_url_input
-                            .update(cx, |inp, cx| inp.set_text(url, cx));
+        let preset_control =
+            SegmentedControl::new("voice-backend-preset", preset_segments, preset_idx).on_select(
+                cx.listener(|this, idx: &usize, _, cx| {
+                    if let Some(&kind) = VoiceBackendKind::ALL.get(*idx) {
+                        this.settings.voice.backend = kind;
+                        if kind != VoiceBackendKind::Custom {
+                            let url = kind.default_url().to_string();
+                            this.settings.voice.endpoint_url = url.clone();
+                            this.voice_url_input
+                                .update(cx, |inp, cx| inp.set_text(url, cx));
+                        }
+                        this.commit_settings(cx);
                     }
-                    this.commit_settings(cx);
-                }
-            }));
+                }),
+            );
 
         let url_row = div()
             .flex()
@@ -883,9 +895,8 @@ impl SettingsWindow {
                         .child(format!("{} (#{})", sp.name, first_id)),
                 );
             }
-            backend_group = backend_group.child(
-                FormField::new(self.tr(Key::SettingsVoiceSpeakers)).child(chips),
-            );
+            backend_group = backend_group
+                .child(FormField::new(self.tr(Key::SettingsVoiceSpeakers)).child(chips));
         }
 
         // Local Engine Supervisor section
@@ -909,9 +920,11 @@ impl SettingsWindow {
             }
         };
 
-        let resolved_exec = status
-            .and_then(|s| s.executable.as_deref())
-            .or(self.settings.voice.engine_executable.as_deref());
+        let resolved_exec = status.and_then(|s| s.executable.as_deref()).or(self
+            .settings
+            .voice
+            .engine_executable
+            .as_deref());
         let exec_text = match resolved_exec {
             Some(p) if self.settings.voice.engine_executable.is_some() => p.display().to_string(),
             Some(p) => format!(
@@ -945,10 +958,14 @@ impl SettingsWindow {
                     .variant(ButtonVariant::Secondary)
                     .size(ControlSize::Small)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pick_file("Select VOICEVOX Engine executable", cx, |this, path, cx| {
-                            this.settings.voice.engine_executable = Some(path);
-                            this.commit_settings(cx);
-                        });
+                        this.pick_file(
+                            "Select VOICEVOX Engine executable",
+                            cx,
+                            |this, path, cx| {
+                                this.settings.voice.engine_executable = Some(path);
+                                this.commit_settings(cx);
+                            },
+                        );
                     })),
             )
             .when(self.settings.voice.engine_executable.is_some(), |row| {
@@ -1043,7 +1060,9 @@ impl SettingsWindow {
         let mut mcp_rows = div().w_full().min_w_0().flex().flex_col().gap(px(8.));
         for outcome in &self.mcp_outcomes {
             let (badge_key, tone) = match &outcome.outcome {
-                McpSetupStatus::Registered => (Key::SettingsAgentMcpStatusRegistered, Tone::Success),
+                McpSetupStatus::Registered => {
+                    (Key::SettingsAgentMcpStatusRegistered, Tone::Success)
+                }
                 McpSetupStatus::Updated => (Key::SettingsAgentMcpStatusUpdated, Tone::Success),
                 McpSetupStatus::AlreadyConfigured => {
                     (Key::SettingsAgentMcpStatusConfigured, Tone::Success)
@@ -1236,7 +1255,8 @@ impl SettingsWindow {
                             ],
                             effort_selected,
                         )
-                        .on_select(cx.listener(|this, idx: &usize, _, cx| {
+                        .on_select(cx.listener(
+                            |this, idx: &usize, _, cx| {
                                 this.settings.agent.reasoning_effort = match *idx {
                                     0 => ReasoningEffort::Default,
                                     1 => ReasoningEffort::Low,
@@ -1244,7 +1264,8 @@ impl SettingsWindow {
                                     _ => ReasoningEffort::Medium,
                                 };
                                 this.commit_settings(cx);
-                            })),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1418,9 +1439,11 @@ impl SettingsWindow {
                             ButtonVariant::Secondary
                         })
                         .size(ControlSize::Small)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.arm_capture(command, slot, window, cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.arm_capture(command, slot, window, cx);
+                            },
+                        )),
                     )
                     .when(displays.len() > 1, |el| {
                         el.child(
@@ -1430,11 +1453,13 @@ impl SettingsWindow {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Small)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.keymap.remove_at(command, slot);
-                                this.capturing = None;
-                                this.commit_settings(cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.keymap.remove_at(command, slot);
+                                    this.capturing = None;
+                                    this.commit_settings(cx);
+                                },
+                            )),
                         )
                     }),
             );
