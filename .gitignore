@@ -5,5 +5,7 @@ Cargo.lock
 *.mov
 *.wav
 *.png
+!crates/montage-gpui/assets/app-icon/*.png
+!crates/montage-gpui/assets/app-icon/png/*.png
 .DS_Store
 Thumbs.db

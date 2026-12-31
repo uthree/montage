@@ -13,9 +13,9 @@ use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ContextMenu, ControlSize,
-    Direction, EmptyState, IconName, Label, ListItem, LiveIndicator, MenuItem, ProgressBar,
-    Readout, SectionHeader, Segment, SegmentedControl, Slider, StatusBar, TextColor, TextInput,
-    TextInputEvent, TextSize, Theme, TitleBar, Tone, WindowFrame,
+    Direction, EmptyState, IconName, IconSource, Label, ListItem, LiveIndicator, MenuItem,
+    ProgressBar, Readout, SectionHeader, Segment, SegmentedControl, Slider, StatusBar, TextColor,
+    TextInput, TextInputEvent, TextSize, Theme, TitleBar, Tone, WindowFrame,
 };
 use atelier_bridge::{
     BridgeErrorCode, CliPaths, ExternalAgentApp, LaunchPlan, LaunchRequest, LoopbackServer,
@@ -145,6 +145,7 @@ pub struct MontageApp {
     terminal_error: Option<String>,
     bridge: Option<LoopbackServer<LiveRequest, LiveResponse>>,
     presence: PresenceTracker,
+    file_dialog_open: bool,
     status_message: String,
 }
 
@@ -286,6 +287,7 @@ impl MontageApp {
             terminal_error: None,
             bridge,
             presence: PresenceTracker::new(),
+            file_dialog_open: false,
             status_message,
         };
 
@@ -426,106 +428,161 @@ impl MontageApp {
         cx.notify();
     }
 
-    fn action_open_project(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Montage Project", &["montage"])
-            .pick_file()
-        {
-            match Session::open(&path) {
-                Ok(sess) => {
-                    self.set_playing(false);
-                    self.clip_context_menu = None;
-                    self.renderer.clear_caches();
-                    self.session = sess;
-                    self.refresh_preview(true);
-                    self.status_message = format!("Opened {}", path.display());
-                }
-                Err(e) => {
-                    self.status_message = format!("Open failed: {e}");
-                }
-            }
-            cx.notify();
+    /// Opens a native file dialog asynchronously outside GPUI's event-handler borrow.
+    ///
+    /// Running a blocking `rfd::FileDialog` synchronously inside a GPUI listener pumps a nested
+    /// modal message loop while GPUI's `AppCell` (`RefCell<App>`) is still mutably borrowed,
+    /// causing a `BorrowMutError` panic as soon as a window message or timer wakeup re-enters GPUI.
+    fn spawn_file_dialog<Fut, F>(&mut self, cx: &mut Context<Self>, dialog: Fut, on_pick: F)
+    where
+        Fut: std::future::Future<Output = Option<rfd::FileHandle>> + 'static,
+        F: FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    {
+        if self.file_dialog_open {
+            return;
         }
+        self.file_dialog_open = true;
+        cx.spawn(async move |this, cx| {
+            let picked = dialog.await.map(|handle| handle.path().to_path_buf());
+            let _ = this.update(cx, |this, cx| {
+                this.file_dialog_open = false;
+                if let Some(path) = picked {
+                    on_pick(this, path, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn action_open_project(&mut self, cx: &mut Context<Self>) {
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Montage Project", &["montage"])
+                    .pick_file()
+                    .await
+            },
+            |this, path, cx| {
+                match Session::open(&path) {
+                    Ok(sess) => {
+                        this.set_playing(false);
+                        this.clip_context_menu = None;
+                        this.renderer.clear_caches();
+                        this.session = sess;
+                        this.refresh_preview(true);
+                        this.status_message = format!("Opened {}", path.display());
+                    }
+                    Err(e) => {
+                        this.status_message = format!("Open failed: {e}");
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn action_save_project(&mut self, cx: &mut Context<Self>) {
-        let res = if self.session.project_path().is_some() {
-            self.session.save()
-        } else if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Montage Project", &["montage"])
-            .set_file_name("project.montage")
-            .save_file()
-        {
-            self.session.save_as(path)
-        } else {
+        if self.session.project_path().is_some() {
+            match self.session.save() {
+                Ok(p) => self.status_message = format!("Saved {}", p.display()),
+                Err(e) => self.status_message = format!("Save failed: {e}"),
+            }
+            cx.notify();
             return;
-        };
-
-        match res {
-            Ok(p) => self.status_message = format!("Saved {}", p.display()),
-            Err(e) => self.status_message = format!("Save failed: {e}"),
         }
-        cx.notify();
+
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Montage Project", &["montage"])
+                    .set_file_name("project.montage")
+                    .save_file()
+                    .await
+            },
+            |this, path, cx| {
+                match this.session.save_as(path) {
+                    Ok(p) => this.status_message = format!("Saved {}", p.display()),
+                    Err(e) => this.status_message = format!("Save failed: {e}"),
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn action_import_srt(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Subtitles", &["srt", "vtt"])
-            .pick_file()
-        else {
-            return;
-        };
-        match montage_session::load_subtitle_file(&path) {
-            Ok(cues) => {
-                match montage_session::place_subtitle_cues(
-                    &mut self.session,
-                    &cues,
-                    None,
-                    52.0,
-                    None,
-                    0.0,
-                ) {
-                    Ok((_tid, ids)) => {
-                        self.refresh_preview(true);
-                        self.status_message = format!(
-                            "Imported {} subtitles from {}",
-                            ids.len(),
-                            path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
-                        );
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Subtitles", &["srt", "vtt"])
+                    .pick_file()
+                    .await
+            },
+            |this, path, cx| {
+                match montage_session::load_subtitle_file(&path) {
+                    Ok(cues) => {
+                        match montage_session::place_subtitle_cues(
+                            &mut this.session,
+                            &cues,
+                            None,
+                            52.0,
+                            None,
+                            0.0,
+                        ) {
+                            Ok((_tid, ids)) => {
+                                this.refresh_preview(true);
+                                this.status_message = format!(
+                                    "Imported {} subtitles from {}",
+                                    ids.len(),
+                                    path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
+                                );
+                            }
+                            Err(e) => {
+                                this.status_message = format!("Subtitle placement failed: {e}");
+                            }
+                        }
                     }
-                    Err(e) => self.status_message = format!("Subtitle placement failed: {e}"),
+                    Err(e) => this.status_message = format!("Subtitle import failed: {e}"),
                 }
-            }
-            Err(e) => self.status_message = format!("Subtitle import failed: {e}"),
-        }
-        cx.notify();
+                cx.notify();
+            },
+        );
     }
 
     fn action_import_media(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                "Media Files",
-                &["mp4", "mov", "mkv", "webm", "png", "jpg", "jpeg", "webp", "wav", "mp3", "aac"],
-            )
-            .pick_file()
-        else {
-            return;
-        };
-
-        match self.renderer.probe_asset(&path) {
-            Ok(asset) => {
-                let name = asset.name.clone();
-                if let Err(e) = self.session.apply(EditCommand::ImportAsset { asset }) {
-                    self.status_message = format!("Import failed: {e}");
-                } else {
-                    self.status_message = format!("Imported {name}");
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter(
+                        "Media Files",
+                        &[
+                            "mp4", "mov", "mkv", "webm", "png", "jpg", "jpeg", "webp", "wav",
+                            "mp3", "aac",
+                        ],
+                    )
+                    .pick_file()
+                    .await
+            },
+            |this, path, cx| {
+                match this.renderer.probe_asset(&path) {
+                    Ok(asset) => {
+                        let name = asset.name.clone();
+                        if let Err(e) = this.session.apply(EditCommand::ImportAsset { asset }) {
+                            this.status_message = format!("Import failed: {e}");
+                        } else {
+                            this.status_message = format!("Imported {name}");
+                        }
+                    }
+                    Err(e) => {
+                        this.status_message = format!("Probe failed: {e}");
+                    }
                 }
-            }
-            Err(e) => {
-                self.status_message = format!("Probe failed: {e}");
-            }
-        }
-        cx.notify();
+                cx.notify();
+            },
+        );
     }
 
     fn poll_export_job(&mut self) -> bool {
@@ -555,57 +612,65 @@ impl MontageApp {
         if self.export_job.is_some() {
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("MP4 Video", &["mp4"])
-            .set_file_name("export.mp4")
-            .save_file()
-        else {
-            return;
-        };
-
-        let project = self.session.project().clone();
-        let total_frames = project.duration_frames().max(1);
-        let current = Arc::new(AtomicU64::new(0));
-        let total = Arc::new(AtomicU64::new(total_frames));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let result: Arc<Mutex<Option<Result<ExportReport, String>>>> = Arc::new(Mutex::new(None));
-
-        let current_w = Arc::clone(&current);
-        let total_w = Arc::clone(&total);
-        let cancelled_w = Arc::clone(&cancelled);
-        let result_w = Arc::clone(&result);
-
-        std::thread::Builder::new()
-            .name("montage-export".into())
-            .spawn(move || {
-                let mut engine = RenderEngine::new(None);
-                let opts = ExportOptions {
-                    output_path: path,
-                    width: None,
-                    height: None,
-                    encoder: None,
-                };
-                let res = engine
-                    .export_video(&project, &opts, |cur, tot| {
-                        current_w.store(cur, Ordering::Relaxed);
-                        total_w.store(tot, Ordering::Relaxed);
-                        !cancelled_w.load(Ordering::Relaxed)
-                    })
-                    .map_err(|e| e.to_string());
-                if let Ok(mut guard) = result_w.lock() {
-                    *guard = Some(res);
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("MP4 Video", &["mp4"])
+                    .set_file_name("export.mp4")
+                    .save_file()
+                    .await
+            },
+            |this, path, cx| {
+                if this.export_job.is_some() {
+                    return;
                 }
-            })
-            .ok();
+                let project = this.session.project().clone();
+                let total_frames = project.duration_frames().max(1);
+                let current = Arc::new(AtomicU64::new(0));
+                let total = Arc::new(AtomicU64::new(total_frames));
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let result: Arc<Mutex<Option<Result<ExportReport, String>>>> =
+                    Arc::new(Mutex::new(None));
 
-        self.export_job = Some(ExportJob {
-            current,
-            total,
-            cancelled,
-            result,
-        });
-        self.status_message = "Exporting video...".into();
-        cx.notify();
+                let current_w = Arc::clone(&current);
+                let total_w = Arc::clone(&total);
+                let cancelled_w = Arc::clone(&cancelled);
+                let result_w = Arc::clone(&result);
+
+                std::thread::Builder::new()
+                    .name("montage-export".into())
+                    .spawn(move || {
+                        let mut engine = RenderEngine::new(None);
+                        let opts = ExportOptions {
+                            output_path: path,
+                            width: None,
+                            height: None,
+                            encoder: None,
+                        };
+                        let res = engine
+                            .export_video(&project, &opts, |cur, tot| {
+                                current_w.store(cur, Ordering::Relaxed);
+                                total_w.store(tot, Ordering::Relaxed);
+                                !cancelled_w.load(Ordering::Relaxed)
+                            })
+                            .map_err(|e| e.to_string());
+                        if let Ok(mut guard) = result_w.lock() {
+                            *guard = Some(res);
+                        }
+                    })
+                    .ok();
+
+                this.export_job = Some(ExportJob {
+                    current,
+                    total,
+                    cancelled,
+                    result,
+                });
+                this.status_message = "Exporting video...".into();
+                cx.notify();
+            },
+        );
     }
 
     fn action_add_text_clip(&mut self, cx: &mut Context<Self>) {
@@ -907,69 +972,98 @@ impl MontageApp {
     }
 
     fn action_set_character_portrait(&mut self, cx: &mut Context<Self>) {
-        let Some(mut ch) = self
+        let Some(char_id) = self
             .session
             .project()
             .characters
             .get(self.selected_character_idx)
-            .cloned()
+            .map(|c| c.id.clone())
         else {
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Portrait (PSD / Image)", &["psd", "png", "webp", "jpg", "jpeg"])
-            .pick_file()
-        else {
-            return;
-        };
-        let is_psd = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.eq_ignore_ascii_case("psd"))
-            .unwrap_or(false);
-        ch.portrait_path = Some(path.clone());
-        ch.portrait_rig = Some(if is_psd {
-            PortraitRigKind::PsdFile { path: path.clone() }
-        } else {
-            PortraitRigKind::StaticImage { path: path.clone() }
-        });
-        let name = ch.name.clone();
-        if self
-            .session
-            .apply(EditCommand::UpsertCharacter { character: ch })
-            .is_ok()
-        {
-            self.status_message = format!("Set portrait for {name}: {}", path.display());
-        }
-        cx.notify();
+        self.spawn_file_dialog(
+            cx,
+            async move {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Portrait (PSD / Image)", &["psd", "png", "webp", "jpg", "jpeg"])
+                    .pick_file()
+                    .await
+            },
+            move |this, path, cx| {
+                let Some(mut ch) = this
+                    .session
+                    .project()
+                    .characters
+                    .iter()
+                    .find(|c| c.id == char_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let is_psd = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("psd"))
+                    .unwrap_or(false);
+                ch.portrait_path = Some(path.clone());
+                ch.portrait_rig = Some(if is_psd {
+                    PortraitRigKind::PsdFile { path: path.clone() }
+                } else {
+                    PortraitRigKind::StaticImage { path: path.clone() }
+                });
+                let name = ch.name.clone();
+                if this
+                    .session
+                    .apply(EditCommand::UpsertCharacter { character: ch })
+                    .is_ok()
+                {
+                    this.status_message = format!("Set portrait for {name}: {}", path.display());
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn action_set_character_ymm_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(mut ch) = self
+        let Some(char_id) = self
             .session
             .project()
             .characters
             .get(self.selected_character_idx)
-            .cloned()
+            .map(|c| c.id.clone())
         else {
             return;
         };
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        ch.portrait_path = Some(dir.clone());
-        ch.portrait_rig = Some(PortraitRigKind::YmmFolder {
-            root_dir: dir.clone(),
-        });
-        let name = ch.name.clone();
-        if self
-            .session
-            .apply(EditCommand::UpsertCharacter { character: ch })
-            .is_ok()
-        {
-            self.status_message = format!("Set YMM4 portrait folder for {name}: {}", dir.display());
-        }
-        cx.notify();
+        self.spawn_file_dialog(
+            cx,
+            async move { rfd::AsyncFileDialog::new().pick_folder().await },
+            move |this, dir, cx| {
+                let Some(mut ch) = this
+                    .session
+                    .project()
+                    .characters
+                    .iter()
+                    .find(|c| c.id == char_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                ch.portrait_path = Some(dir.clone());
+                ch.portrait_rig = Some(PortraitRigKind::YmmFolder {
+                    root_dir: dir.clone(),
+                });
+                let name = ch.name.clone();
+                if this
+                    .session
+                    .apply(EditCommand::UpsertCharacter { character: ch })
+                    .is_ok()
+                {
+                    this.status_message =
+                        format!("Set YMM4 portrait folder for {name}: {}", dir.display());
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn action_add_dialogue_line(&mut self, cx: &mut Context<Self>) {
@@ -1602,6 +1696,7 @@ impl Render for MontageApp {
         };
 
         let title_bar = TitleBar::new()
+            .app_icon(IconSource::image(crate::APP_ICON))
             .leading(
                 div()
                     .flex()
