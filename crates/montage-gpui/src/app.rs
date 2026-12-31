@@ -13,7 +13,7 @@ use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::timeline::{TimeAxis, Timecode, TimelineRuler, TrackHeader};
 use atelier::{
     ActiveTheme, Appearance, Banner, Button, ButtonVariant, Card, ContextMenu, ControlSize,
-    Direction, EmptyState, IconName, IconSource, Label, ListItem, LiveIndicator, MenuItem,
+    Direction, EmptyState, Icon, IconName, IconSource, Label, ListItem, LiveIndicator, MenuItem,
     ProgressBar, Readout, SectionHeader, Segment, SegmentedControl, Slider, StatusBar, TextColor,
     TextInput, TextInputEvent, TextSize, Theme, TitleBar, Tone, WindowFrame, custom_frame,
     set_window_background,
@@ -52,6 +52,9 @@ use crate::export_dialog::{
     ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
 };
 use crate::keymap::{CommandId, Keymap};
+use crate::palette::{
+    self, CommandAction, PaletteCommand, PaletteEntry, VISIBLE_ROWS, format_shortcut,
+};
 use crate::settings_window::{SettingsTab, SettingsWindow};
 
 const PREVIEW_WIDTH: u32 = 640;
@@ -159,11 +162,15 @@ pub struct MontageApp {
     presence: PresenceTracker,
     file_dialog_open: bool,
     status_message: String,
+    palette_open: bool,
+    palette_selected: usize,
+    palette_input: Entity<TextInput>,
+    _palette_sub: gpui::Subscription,
 }
 
 impl MontageApp {
     /// Initializes the Montage workspace, starts the loopback MCP live bridge, and schedules background polling.
-    pub fn new(settings: AppSettings, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: AppSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = settings.language.unwrap_or_else(Language::from_system);
         let appearance = match settings.appearance {
             ThemeAppearance::Dark => Appearance::Dark,
@@ -280,6 +287,30 @@ impl MontageApp {
             },
         );
 
+        let palette_input = cx.new(|cx| TextInput::new(cx).completing(true));
+        let _palette_sub = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, _input, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Changed => {
+                    this.palette_selected = 0;
+                    cx.notify();
+                }
+                TextInputEvent::PreviousCompletion => {
+                    this.step_palette_selection(-1, cx);
+                }
+                TextInputEvent::NextCompletion | TextInputEvent::AcceptCompletion => {
+                    this.step_palette_selection(1, cx);
+                }
+                TextInputEvent::Submit => {
+                    this.run_selected_palette_command(window, cx);
+                }
+                TextInputEvent::DismissCompletions | TextInputEvent::Cancel => {
+                    this.close_palette(window, cx);
+                }
+            },
+        );
+
         let export_dialog = ExportDialogState {
             ffmpeg_available: renderer.ffmpeg_paths().is_some(),
             available_encoders: renderer.available_all_encoders(),
@@ -322,6 +353,10 @@ impl MontageApp {
             presence: PresenceTracker::new(),
             file_dialog_open: false,
             status_message,
+            palette_open: false,
+            palette_selected: 0,
+            palette_input,
+            _palette_sub,
         };
 
         // Periodic tick: drains incoming MCP live-bridge calls and advances playback when playing.
@@ -442,11 +477,8 @@ impl MontageApp {
         SharedString::from(t(key, self.language))
     }
 
-    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
-        self.appearance = match self.appearance {
-            Appearance::Dark => Appearance::Light,
-            Appearance::Light => Appearance::Dark,
-        };
+    fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
         self.settings.appearance = match self.appearance {
             Appearance::Dark => ThemeAppearance::Dark,
             Appearance::Light => ThemeAppearance::Light,
@@ -459,6 +491,28 @@ impl MontageApp {
                 win.sync_from_app(snapshot, cx);
             });
         }
+        cx.notify();
+    }
+
+    fn toggle_appearance(&mut self, cx: &mut Context<Self>) {
+        let next = match self.appearance {
+            Appearance::Dark => Appearance::Light,
+            Appearance::Light => Appearance::Dark,
+        };
+        self.set_appearance(next, cx);
+    }
+
+    fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        self.settings.language = Some(language);
+        let _ = self.settings.save();
+        if let Some(handle) = self.settings_window {
+            let snapshot = self.settings.clone();
+            let _ = handle.update(cx, |win, _window, cx| {
+                win.sync_from_app(snapshot, cx);
+            });
+        }
+        self.status_message = format!("Language: {}", language.endonym());
         cx.notify();
     }
 
@@ -527,6 +581,232 @@ impl MontageApp {
             self.status_message = format!("Failed to save settings: {err}");
         }
         cx.notify();
+    }
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clip_context_menu = None;
+        self.palette_open = true;
+        self.palette_selected = 0;
+        self.palette_input.update(cx, |input, cx| {
+            input.set_text("", cx);
+            input.focus(window);
+        });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        self.root_focus.focus(window);
+        cx.notify();
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(window, cx);
+        } else {
+            self.open_palette(window, cx);
+        }
+    }
+
+    fn palette_entries(&self) -> Vec<PaletteEntry> {
+        palette::entries(self.language)
+    }
+
+    fn step_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        let entries = self.palette_entries();
+        let query = self.palette_input.read(cx).text().to_string();
+        let count = palette::matches(&entries, &query).len();
+        self.palette_selected = palette::next_row(self.palette_selected, delta, count);
+        cx.notify();
+    }
+
+    fn run_selected_palette_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.palette_open {
+            return;
+        }
+        let entries = self.palette_entries();
+        let query = self.palette_input.read(cx).text().to_string();
+        let found = palette::matches(&entries, &query);
+        // Leave the palette open when nothing matches so the user can edit the query.
+        if let Some(&idx) = found.get(self.palette_selected) {
+            let command = entries[idx].command;
+            self.run_palette_command(command, window, cx);
+        }
+    }
+
+    fn run_palette_command(
+        &mut self,
+        command: PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+        match command {
+            PaletteCommand::Appearance(appearance) => self.set_appearance(appearance, cx),
+            PaletteCommand::Language(language) => self.set_language(language, cx),
+            PaletteCommand::Action(action) => self.run_command_action(action, cx),
+        }
+    }
+
+    fn run_command_action(&mut self, action: CommandAction, cx: &mut Context<Self>) {
+        match action {
+            CommandAction::NewProject => self.action_new_project(cx),
+            CommandAction::OpenProject => self.action_open_project(cx),
+            CommandAction::SaveProject => self.action_save_project(cx),
+            CommandAction::ImportMedia => self.action_import_media(cx),
+            CommandAction::ImportSrt => self.action_import_srt(cx),
+            CommandAction::ExportVideo => self.action_export_video(cx),
+            CommandAction::Undo => {
+                if let Some(lbl) = self.session.undo() {
+                    self.refresh_preview(true);
+                    self.status_message = format!("Undid: {lbl}");
+                    cx.notify();
+                }
+            }
+            CommandAction::Redo => {
+                if let Some(lbl) = self.session.redo() {
+                    self.refresh_preview(true);
+                    self.status_message = format!("Redid: {lbl}");
+                    cx.notify();
+                }
+            }
+            CommandAction::CopyClip => {
+                if let Some(cid) = self.session.selected_clip_id().cloned()
+                    && let Some((track, clip)) = self.session.project().find_clip(&cid)
+                {
+                    self.clipboard_clip = Some((track.id.clone(), clip.clone()));
+                    self.status_message = format!("Copied clip: {}", clip.name);
+                    cx.notify();
+                }
+            }
+            CommandAction::PasteClip => {
+                if let Some((track_id, mut clip)) = self.clipboard_clip.clone() {
+                    let new_id = ClipId::new();
+                    clip.id = new_id.clone();
+                    clip.group_id = None;
+                    clip.start_frame = self.session.playhead_frame();
+                    if self
+                        .session
+                        .apply(EditCommand::AddClip { track_id, clip })
+                        .is_ok()
+                    {
+                        self.session.select_clip(Some(new_id));
+                        self.refresh_preview(true);
+                        self.status_message = "Pasted clip at playhead".into();
+                        cx.notify();
+                    }
+                }
+            }
+            CommandAction::SplitClip => self.action_split_selected(cx),
+            CommandAction::DeleteClip => self.action_delete_selected(cx),
+            CommandAction::TogglePlay => {
+                let next = !self.playing;
+                self.set_playing(next);
+                cx.notify();
+            }
+            CommandAction::ReturnToStart => {
+                self.set_playing(false);
+                self.session.seek(0);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandAction::StepBack => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_sub(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandAction::StepForward => {
+                self.set_playing(false);
+                let f = self.session.playhead_frame().saturating_add(1);
+                self.session.seek(f);
+                self.refresh_preview(false);
+                cx.notify();
+            }
+            CommandAction::AddVideoTrack => {
+                let n = self
+                    .session
+                    .project()
+                    .tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Video)
+                    .count()
+                    + 1;
+                let _ = self.session.apply(EditCommand::AddTrack {
+                    kind: TrackKind::Video,
+                    name: format!("V{n}"),
+                });
+                cx.notify();
+            }
+            CommandAction::AddAudioTrack => {
+                let n = self
+                    .session
+                    .project()
+                    .tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Audio)
+                    .count()
+                    + 1;
+                let _ = self.session.apply(EditCommand::AddTrack {
+                    kind: TrackKind::Audio,
+                    name: format!("A{n}"),
+                });
+                cx.notify();
+            }
+            CommandAction::AddTextClip => self.action_add_text_clip(cx),
+            CommandAction::AddColorClip => self.action_add_color_clip(cx),
+            CommandAction::AddMarker => {
+                let frame = self.session.playhead_frame();
+                let count = self.session.project().markers.len() + 1;
+                if self
+                    .session
+                    .apply(EditCommand::AddMarker {
+                        frame,
+                        label: format!("M{count}"),
+                        color: [1.0, 0.78, 0.2, 1.0],
+                    })
+                    .is_ok()
+                {
+                    self.status_message = format!("Added marker M{count} at frame {frame}");
+                    cx.notify();
+                }
+            }
+            CommandAction::ZoomIn => {
+                let ppu = (self.timeline_axis.pixels_per_unit * 1.33).min(400.0);
+                self.timeline_axis = TimeAxis::new(ppu);
+                cx.notify();
+            }
+            CommandAction::ZoomOut => {
+                let ppu = (self.timeline_axis.pixels_per_unit * 0.75).max(16.0);
+                self.timeline_axis = TimeAxis::new(ppu);
+                cx.notify();
+            }
+            CommandAction::ZoomReset => {
+                self.timeline_axis = TimeAxis::new(80.0);
+                cx.notify();
+            }
+            CommandAction::ShowInspector => {
+                self.right_tab = RightTab::Inspector;
+                cx.notify();
+            }
+            CommandAction::ShowDialogue => {
+                self.right_tab = RightTab::Dialogue;
+                cx.notify();
+            }
+            CommandAction::ShowAgent => {
+                self.right_tab = RightTab::Agent;
+                cx.notify();
+            }
+            CommandAction::OpenEmbeddedShell => self.spawn_default_shell(cx),
+            CommandAction::CheckVoicevox => self.action_check_voicevox(cx),
+        }
     }
 
     fn action_new_project(&mut self, cx: &mut Context<Self>) {
@@ -1759,13 +2039,37 @@ impl MontageApp {
         cx.notify();
     }
 
-    fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.export_dialog.open {
             if event.keystroke.key.as_str() == "escape" {
                 self.close_export_dialog(cx);
             }
             return;
         }
+
+        let key = event.keystroke.key.as_str();
+        let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let shift = event.keystroke.modifiers.shift;
+
+        // Command palette toggle shortcuts work regardless of whether the palette is open.
+        if ctrl && ((shift && key == "p") || (!shift && key == "k")) {
+            self.toggle_palette(window, cx);
+            return;
+        }
+
+        // While the palette is open, let its TextInput handle typing, IME, arrows, Enter, and Esc.
+        if self.palette_open {
+            if key == "escape" {
+                self.close_palette(window, cx);
+            }
+            return;
+        }
+
         let Some(command) = self.keymap.match_command(&event.keystroke) else {
             return;
         };
@@ -1993,6 +2297,15 @@ impl Render for MontageApp {
                             }),
                     )
                     .child(
+                        Button::new("btn-palette", format_shortcut("secondary-shift-p"))
+                            .icon(IconName::Search)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Small)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_palette(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("btn-settings", self.tr(Key::SettingsTitle))
                             .icon(IconName::Settings)
                             .variant(ButtonVariant::Ghost)
@@ -2079,6 +2392,7 @@ impl Render for MontageApp {
             .text_color(theme.colors.text)
             .child(
                 div()
+                    .relative()
                     .size_full()
                     .flex()
                     .flex_col()
@@ -2120,8 +2434,198 @@ impl Render for MontageApp {
                     )
                     .child(status_bar)
                     .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
-                    .when_some(export_dialog, |el, dialog| el.child(dialog)),
+                    .when_some(export_dialog, |el, dialog| el.child(dialog))
+                    .when_some(self.render_palette(cx), |el, palette| el.child(palette)),
             )
+    }
+}
+
+impl MontageApp {
+    /// Renders the modal command palette overlay above the workspace.
+    fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.palette_open {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let entries = self.palette_entries();
+        let query = self.palette_input.read(cx).text().to_string();
+        let query_empty = query.is_empty();
+        let found = palette::matches(&entries, &query);
+        let selected = self
+            .palette_selected
+            .min(found.len().saturating_sub(1));
+        let window = palette::visible_window(found.len(), selected, VISIBLE_ROWS);
+
+        let rows: Vec<gpui::AnyElement> = found[window.clone()]
+            .iter()
+            .enumerate()
+            .map(|(offset, &index)| {
+                let entry = &entries[index];
+                let command = entry.command;
+                let lit = window.start + offset == selected;
+                div()
+                    .id(("palette-row", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(theme.shape.radius_sm)
+                    .when(lit, |this| this.bg(theme.colors.accent_wash))
+                    .hover(|this| this.bg(theme.colors.hover))
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex_shrink_0()
+                            .text_size(theme.typography.size_xs)
+                            .text_color(theme.colors.text_faint)
+                            .truncate()
+                            .child(entry.group),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(theme.typography.size_sm)
+                            .text_color(theme.colors.text)
+                            .truncate()
+                            .child(entry.label.clone()),
+                    )
+                    .children(entry.keystroke.clone().map(|keystroke| {
+                        div()
+                            .flex_shrink_0()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(theme.shape.radius_sm)
+                            .bg(theme.colors.sunken)
+                            .border_1()
+                            .border_color(theme.colors.border)
+                            .text_size(theme.typography.size_xs)
+                            .text_color(theme.colors.text_muted)
+                            .child(keystroke)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.run_palette_command(command, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        let match_count = format!("{} / {}", found.len(), entries.len());
+
+        Some(
+            div()
+                .id("command-palette-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(88.))
+                .px(px(16.))
+                .bg(theme.colors.scrim)
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.close_palette(window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("command-palette-sheet")
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .w(px(540.))
+                        .max_w_full()
+                        .p(px(8.))
+                        .rounded(theme.shape.radius_lg)
+                        .bg(theme.colors.overlay)
+                        .border_1()
+                        .border_color(theme.colors.border)
+                        .shadow(theme.elevation.high.clone())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            |_: &MouseDownEvent, _, cx: &mut gpui::App| cx.stop_propagation(),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(34.))
+                                .w_full()
+                                .px(px(10.))
+                                .rounded(theme.shape.radius_sm)
+                                .bg(theme.colors.sunken)
+                                .border_1()
+                                .border_color(theme.colors.accent)
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size(px(14.))
+                                        .color(theme.colors.text_muted),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .flex()
+                                        .items_center()
+                                        .child(self.palette_input.clone())
+                                        .when(query_empty, |el| {
+                                            el.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_size(theme.typography.size_sm)
+                                                    .text_color(theme.colors.text_faint)
+                                                    .child(self.tr(Key::PalettePlaceholder)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .children(if rows.is_empty() {
+                            Some(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .h(px(28.))
+                                    .px(px(8.))
+                                    .text_size(theme.typography.size_xs)
+                                    .text_color(theme.colors.text_muted)
+                                    .child(self.tr(Key::PaletteNothingMatches))
+                                    .into_any_element(),
+                            )
+                        } else {
+                            None
+                        })
+                        .children(rows)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pt(px(4.))
+                                .px(px(8.))
+                                .border_t_1()
+                                .border_color(theme.colors.separator)
+                                .text_size(theme.typography.size_xs)
+                                .text_color(theme.colors.text_faint)
+                                .child(self.tr(Key::PaletteHint))
+                                .child(match_count),
+                        ),
+                ),
+        )
     }
 }
 

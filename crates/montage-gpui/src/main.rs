@@ -3,6 +3,7 @@
 mod app;
 mod export_dialog;
 mod keymap;
+mod palette;
 mod settings_window;
 
 use std::borrow::Cow;
