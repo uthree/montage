@@ -1,6 +1,7 @@
 //! GPUI + Atelier desktop frontend for Montage.
 
 mod app;
+mod export_dialog;
 
 use std::borrow::Cow;
 

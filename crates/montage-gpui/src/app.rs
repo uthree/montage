@@ -35,16 +35,20 @@ use montage_core::{
     TextOverlay, TrackId, TrackKind, Transform2D, format_timecode, secs_to_frames,
 };
 use montage_i18n::{Key, Language, messages, t};
-use montage_media::install_command;
+use montage_media::{ExportFormat, ExportQuality, VideoCodec, install_command};
 use montage_session::{
-    AudioPlayback, DialogueLineRequest, EditCommand, ExportOptions, ExportReport, RenderEngine,
-    Session, list_voicevox_speakers, synthesize_and_place_dialogue,
+    AudioPlayback, DialogueLineRequest, EditCommand, ExportReport, RenderEngine, Session,
+    list_voicevox_speakers, synthesize_and_place_dialogue,
 };
 use montage_toolbox::{
     LiveRequest, LiveResponse, default_bridge_endpoint_path, dispatch_tool, montage_mcp_spec,
     tool_safety_catalog,
 };
 use smallvec::smallvec;
+
+use crate::export_dialog::{
+    ExportDialogState, ExportFpsChoice, ExportResolution, render_export_dialog,
+};
 
 const PREVIEW_WIDTH: u32 = 640;
 const PREVIEW_HEIGHT: u32 = 360;
@@ -119,6 +123,7 @@ pub struct MontageApp {
     session: Session,
     renderer: RenderEngine,
     audio_playback: Option<AudioPlayback>,
+    export_dialog: ExportDialogState,
     export_job: Option<ExportJob>,
     language: Language,
     appearance: Appearance,
@@ -257,10 +262,17 @@ impl MontageApp {
             },
         );
 
+        let export_dialog = ExportDialogState {
+            ffmpeg_available: renderer.ffmpeg_paths().is_some(),
+            available_encoders: renderer.available_all_encoders(),
+            ..ExportDialogState::default()
+        };
+
         let app = Self {
             session,
             renderer,
             audio_playback: AudioPlayback::new().ok(),
+            export_dialog,
             export_job: None,
             language,
             appearance: Appearance::Dark,
@@ -608,20 +620,112 @@ impl MontageApp {
         true
     }
 
-    fn action_export_video(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn language(&self) -> Language {
+        self.language
+    }
+
+    pub(crate) fn project(&self) -> &montage_core::Project {
+        self.session.project()
+    }
+
+    pub(crate) fn is_exporting(&self) -> bool {
+        self.export_job.is_some()
+    }
+
+    pub(crate) fn export_dialog_open(&self) -> bool {
+        self.export_dialog.open
+    }
+
+    pub(crate) fn export_dialog_state(&self) -> &ExportDialogState {
+        &self.export_dialog
+    }
+
+    pub(crate) fn open_export_dialog(&mut self, cx: &mut Context<Self>) {
         if self.export_job.is_some() {
             return;
         }
+        self.export_dialog.ffmpeg_available = self.renderer.ffmpeg_paths().is_some();
+        self.export_dialog.available_encoders = self.renderer.available_all_encoders();
+        self.export_dialog.open = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_export_dialog(&mut self, cx: &mut Context<Self>) {
+        self.export_dialog.open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn recheck_export_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let found = self.renderer.set_ffmpeg_override(None).is_some();
+        self.export_dialog.ffmpeg_available = found;
+        self.export_dialog.available_encoders = self.renderer.available_all_encoders();
+        if found {
+            self.status_message = "Ready (ffmpeg detected)".to_string();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_export_format(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        self.export_dialog.set_format(format);
+        cx.notify();
+    }
+
+    pub(crate) fn set_export_codec(&mut self, codec: VideoCodec, cx: &mut Context<Self>) {
+        self.export_dialog.codec = codec;
+        cx.notify();
+    }
+
+    pub(crate) fn set_export_resolution(
+        &mut self,
+        resolution: ExportResolution,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_dialog.resolution = resolution;
+        cx.notify();
+    }
+
+    pub(crate) fn set_export_fps(&mut self, fps: ExportFpsChoice, cx: &mut Context<Self>) {
+        self.export_dialog.fps = fps;
+        cx.notify();
+    }
+
+    pub(crate) fn set_export_quality(&mut self, quality: ExportQuality, cx: &mut Context<Self>) {
+        self.export_dialog.quality = quality;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_export_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.export_job.is_some() {
+            return;
+        }
+        self.export_dialog.open = false;
+        cx.notify();
+        self.start_export_file_picker(cx);
+    }
+
+    fn action_export_video(&mut self, cx: &mut Context<Self>) {
+        self.open_export_dialog(cx);
+    }
+
+    fn start_export_file_picker(&mut self, cx: &mut Context<Self>) {
+        if self.export_job.is_some() {
+            return;
+        }
+        let dialog_state = self.export_dialog.clone();
+        let format = dialog_state.format;
+        let filter_name = format.filter_name();
+        let ext = format.extension();
+        let suggested = dialog_state.suggested_file_name(&self.session.project().name);
         self.spawn_file_dialog(
             cx,
             async move {
                 rfd::AsyncFileDialog::new()
-                    .add_filter("MP4 Video", &["mp4"])
-                    .set_file_name("export.mp4")
+                    .add_filter(filter_name, &[ext])
+                    .set_file_name(suggested)
                     .save_file()
                     .await
             },
-            |this, path, cx| {
+            move |this, path, cx| {
                 if this.export_job.is_some() {
                     return;
                 }
@@ -637,17 +741,12 @@ impl MontageApp {
                 let total_w = Arc::clone(&total);
                 let cancelled_w = Arc::clone(&cancelled);
                 let result_w = Arc::clone(&result);
+                let opts = dialog_state.to_export_options(path);
 
                 std::thread::Builder::new()
                     .name("montage-export".into())
                     .spawn(move || {
                         let mut engine = RenderEngine::new(None);
-                        let opts = ExportOptions {
-                            output_path: path,
-                            width: None,
-                            height: None,
-                            encoder: None,
-                        };
                         let res = engine
                             .export_video(&project, &opts, |cur, tot| {
                                 current_w.store(cur, Ordering::Relaxed);
@@ -667,7 +766,7 @@ impl MontageApp {
                     cancelled,
                     result,
                 });
-                this.status_message = "Exporting video...".into();
+                this.status_message = format!("Exporting {}...", format.display_name());
                 cx.notify();
             },
         );
@@ -1551,6 +1650,12 @@ impl MontageApp {
 
     fn handle_key_down(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if self.export_dialog.open {
+            if key == "escape" {
+                self.close_export_dialog(cx);
+            }
+            return;
+        }
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let shift = event.keystroke.modifiers.shift;
 
@@ -1675,7 +1780,7 @@ impl MontageApp {
 }
 
 impl Render for MontageApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_text_input(cx);
         let theme = cx.theme().clone();
         let project = self.session.project();
@@ -1830,6 +1935,8 @@ impl Render for MontageApp {
                 .color(TextColor::Muted),
             );
 
+        let export_dialog = render_export_dialog(self, window, cx);
+
         WindowFrame::new()
             .size_full()
             .flex()
@@ -1878,7 +1985,8 @@ impl Render for MontageApp {
                             .child(timeline_panel),
                     )
                     .child(status_bar)
-                    .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu)),
+                    .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
+                    .when_some(export_dialog, |el, dialog| el.child(dialog)),
             )
     }
 }
