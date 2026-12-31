@@ -187,41 +187,6 @@ impl MontageApp {
         }
         let mut renderer = RenderEngine::new(settings.ffmpeg_path.as_deref());
 
-        // Seed a starter title overlay so the preview is immediately alive on first launch.
-        if let Some(v1) = session.project().tracks.first().map(|t| t.id.clone()) {
-            let starter = Clip {
-                id: ClipId::new(),
-                name: "Welcome Title".into(),
-                source: ClipSource::Text(TextOverlay {
-                    text: "Montage".into(),
-                    font_size: 96.0,
-                    ..TextOverlay::default()
-                }),
-                start_frame: 0,
-                duration_frames: 90,
-                transform: Transform2D::default(),
-                color: ColorGrade::default(),
-                video_fade: FadeEnvelope {
-                    fade_in_frames: 15,
-                    fade_out_frames: 15,
-                },
-                effects: montage_core::ClipEffects::default(),
-                animation: montage_core::ClipAnimation::default(),
-                transition_in: None,
-                speed: 1.0,
-                group_id: None,
-                audio: AudioParams::default(),
-            };
-            let starter_id = starter.id.clone();
-            let _ = session.apply(EditCommand::AddClip {
-                track_id: v1,
-                clip: starter,
-            });
-            session.select_clip(Some(starter_id));
-            // Start at frame 20 (past the 15-frame fade-in) so the title is immediately visible.
-            session.seek(20);
-        }
-
         let endpoint_path = default_bridge_endpoint_path();
         let bridge = LoopbackServer::start(
             endpoint_path,
