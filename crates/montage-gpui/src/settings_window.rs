@@ -402,7 +402,7 @@ impl SettingsWindow {
 
     fn refresh_mcp_status(&mut self, cx: &mut Context<Self>) {
         self.mcp_outcomes = inspect_mcp_status();
-        self.status = "MCP status refreshed".into();
+        self.status = t(Key::SettingsAgentMcpRefreshed, self.language).to_string();
         cx.notify();
     }
 
@@ -1040,22 +1040,28 @@ impl SettingsWindow {
         let theme = cx.theme().clone();
 
         // 1. Live MCP Integration status + one-click setup
-        let mut mcp_rows = div().flex().flex_col().gap(px(6.));
+        let mut mcp_rows = div().w_full().min_w_0().flex().flex_col().gap(px(8.));
         for outcome in &self.mcp_outcomes {
-            let (badge_text, tone) = match &outcome.outcome {
-                McpSetupStatus::Registered => ("Registered", Tone::Success),
-                McpSetupStatus::Updated => ("Updated", Tone::Success),
-                McpSetupStatus::AlreadyConfigured => ("Configured", Tone::Success),
-                McpSetupStatus::Missing => ("Not registered", Tone::Warning),
-                McpSetupStatus::NeedsUpdate { .. } => ("Needs update", Tone::Warning),
-                McpSetupStatus::SkippedNotInstalled => ("Not installed", Tone::Neutral),
-                McpSetupStatus::Failed { .. } => ("Failed", Tone::Danger),
+            let (badge_key, tone) = match &outcome.outcome {
+                McpSetupStatus::Registered => (Key::SettingsAgentMcpStatusRegistered, Tone::Success),
+                McpSetupStatus::Updated => (Key::SettingsAgentMcpStatusUpdated, Tone::Success),
+                McpSetupStatus::AlreadyConfigured => {
+                    (Key::SettingsAgentMcpStatusConfigured, Tone::Success)
+                }
+                McpSetupStatus::Missing => (Key::SettingsAgentMcpStatusMissing, Tone::Warning),
+                McpSetupStatus::NeedsUpdate { .. } => {
+                    (Key::SettingsAgentMcpStatusNeedsUpdate, Tone::Warning)
+                }
+                McpSetupStatus::SkippedNotInstalled => {
+                    (Key::SettingsAgentMcpStatusNotInstalled, Tone::Neutral)
+                }
+                McpSetupStatus::Failed { .. } => (Key::SettingsAgentMcpStatusFailed, Tone::Danger),
             };
-            let badge_color = match tone {
-                Tone::Success => theme.colors.success,
-                Tone::Warning => theme.colors.warning,
-                Tone::Danger => theme.colors.danger,
-                _ => theme.colors.text_muted,
+            let (badge_color, badge_bg) = match tone {
+                Tone::Success => (theme.colors.success, theme.colors.success_wash),
+                Tone::Warning => (theme.colors.warning, theme.colors.warning_wash),
+                Tone::Danger => (theme.colors.danger, theme.colors.danger_wash),
+                _ => (theme.colors.text_muted, theme.colors.background),
             };
             let path_hint = outcome
                 .config_path
@@ -1066,19 +1072,25 @@ impl SettingsWindow {
             mcp_rows = mcp_rows.child(
                 Card::new().child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(12.))
+                        .py(px(8.))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(12.))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
                                 .child(
                                     div()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .font_weight(theme.typography.label_weight)
                                         .text_color(theme.colors.text)
@@ -1087,7 +1099,10 @@ impl SettingsWindow {
                                 .when(!path_hint.is_empty(), |col| {
                                     col.child(
                                         div()
-                                            .truncate()
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .text_xs()
                                             .text_color(theme.colors.text_muted)
                                             .child(path_hint),
@@ -1096,10 +1111,16 @@ impl SettingsWindow {
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(theme.shape.radius_sm)
+                                .bg(badge_bg)
                                 .text_xs()
                                 .font_weight(theme.typography.label_weight)
                                 .text_color(badge_color)
-                                .child(badge_text),
+                                .child(self.tr(badge_key)),
                         ),
                 ),
             );
@@ -1136,7 +1157,11 @@ impl SettingsWindow {
             let has_value = !self.settings.agent.cli_paths.get(key).is_empty();
             cli_group = cli_group.child(
                 FormField::new(label)
-                    .description(format!("Default binary: {}", spec.executable_hint))
+                    .description(format!(
+                        "{}: {}",
+                        t(Key::SettingsAgentCliDefaultBinary, self.language),
+                        spec.executable_hint
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1204,10 +1229,10 @@ impl SettingsWindow {
                         SegmentedControl::new(
                             "agent-effort",
                             [
-                                Segment::label("Default"),
-                                Segment::label("Low"),
-                                Segment::label("Medium"),
-                                Segment::label("High"),
+                                Segment::label(self.tr(Key::SettingsAgentEffortDefault)),
+                                Segment::label(self.tr(Key::SettingsAgentEffortLow)),
+                                Segment::label(self.tr(Key::SettingsAgentEffortMedium)),
+                                Segment::label(self.tr(Key::SettingsAgentEffortHigh)),
                             ],
                             effort_selected,
                         )
