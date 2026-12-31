@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use atelier_bridge::{McpSetupTarget, find_mcp_binary, setup_external_mcp};
-use montage_core::format_timecode;
-use montage_media::{VideoEncoder, detect_encoders, discover_ffmpeg, install_command};
+use montage_core::{FrameRate, format_timecode};
+use montage_media::{
+    ExportFormat, ExportQuality, VideoCodec, VideoEncoder, detect_all_encoders, discover_ffmpeg,
+    install_command,
+};
 use montage_session::{ExportOptions, RenderEngine, Session};
 use montage_toolbox::montage_mcp_spec;
 
@@ -36,7 +39,7 @@ Usage:
   montage-cli info <project.montage>
   montage-cli preview <project.montage> <out.png> [--frame <n>] [--width <w>] [--height <h>]
   montage-cli contact-sheet <project.montage> <out.png> [--cols <c>] [--rows <r>]
-  montage-cli export <project.montage> <out.mp4> [--encoder <name>]
+  montage-cli export <project.montage> <out.mp4|mov|webm|mkv|gif> [--format <mp4|mov|webm|mkv|gif>] [--codec <h264|h265|prores|vp9|gif>] [--quality <low|medium|high|maximum>] [--fps <n>] [--width <w>] [--height <h>] [--encoder <name>]
   montage-cli ffmpeg
   montage-cli mcp setup [--check] [--all]
 ",
@@ -153,6 +156,36 @@ fn cmd_contact_sheet(args: &[String]) -> Result<(), String> {
 fn cmd_export(args: &[String]) -> Result<(), String> {
     let project_path = args.first().ok_or("missing project path")?;
     let out_path = args.get(1).ok_or("missing output video path")?;
+    let format = flag_value(args, "--format")
+        .map(|name| {
+            ExportFormat::from_name(&name)
+                .ok_or_else(|| format!("unknown format '{name}' (expected mp4, mov, webm, mkv, gif)"))
+        })
+        .transpose()?;
+    let codec = flag_value(args, "--codec")
+        .map(|name| {
+            VideoCodec::from_name(&name)
+                .ok_or_else(|| format!("unknown codec '{name}' (expected h264, h265, prores, vp9, gif)"))
+        })
+        .transpose()?;
+    let quality = flag_value(args, "--quality")
+        .map(|name| {
+            ExportQuality::from_name(&name)
+                .ok_or_else(|| format!("unknown quality '{name}' (expected low, medium, high, maximum)"))
+        })
+        .transpose()?
+        .unwrap_or(ExportQuality::High);
+    let fps = flag_value(args, "--fps")
+        .map(|val| {
+            val.parse::<u32>()
+                .ok()
+                .filter(|&v| v > 0)
+                .map(|v| FrameRate::new(v, 1))
+                .ok_or_else(|| format!("invalid fps '{val}'"))
+        })
+        .transpose()?;
+    let width = flag_value(args, "--width").and_then(|v| v.parse().ok());
+    let height = flag_value(args, "--height").and_then(|v| v.parse().ok());
     let encoder = flag_value(args, "--encoder")
         .map(|name| {
             VideoEncoder::from_name(&name)
@@ -164,8 +197,12 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let mut engine = RenderEngine::new(None);
     let options = ExportOptions {
         output_path: PathBuf::from(out_path),
-        width: None,
-        height: None,
+        format,
+        codec,
+        quality,
+        width,
+        height,
+        fps,
         encoder,
     };
 
@@ -179,11 +216,14 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     println!(
-        "Exported {} ({}x{}, {} frames, encoder={})",
+        "Exported {} ({}, {}x{} @ {:.2} fps, {} frames, quality={}, encoder={})",
         report.output_path.display(),
+        report.format.display_name(),
         report.width,
         report.height,
+        report.fps.to_f64(),
         report.frames_written,
+        report.quality.as_str(),
         report.encoder.ffmpeg_name()
     );
     Ok(())
@@ -194,7 +234,7 @@ fn cmd_ffmpeg() -> Result<(), String> {
         Ok(paths) => {
             println!("ffmpeg:  {}", paths.ffmpeg.display());
             println!("ffprobe: {}", paths.ffprobe.display());
-            let encoders = detect_encoders(&paths);
+            let encoders = detect_all_encoders(&paths);
             println!("Encoders:");
             for enc in encoders {
                 println!("  - {} ({})", enc.ffmpeg_name(), enc.display_name());
