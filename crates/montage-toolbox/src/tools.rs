@@ -7,11 +7,11 @@ use atelier_bridge::ToolSafety;
 use base64::Engine;
 use montage_core::{
     AssetId, AudioParams, Character, CharacterId, ChromaKey, Clip, ClipAnimation, ClipEffects,
-    ClipId, ClipSource, ColorGrade, DuckingConfig, Easing, FadeEnvelope, Keyframe, MarkerId,
-    PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, Transition,
+    ClipId, ClipSource, ColorGrade, DuckingConfig, Easing, FadeEnvelope, FrameRate, Keyframe,
+    MarkerId, PortraitRigKind, TextAlign, TextOverlay, TrackId, TrackKind, Transform2D, Transition,
     TransitionKind, format_timecode, frames_to_secs, secs_to_frames,
 };
-use montage_media::VideoEncoder;
+use montage_media::{ExportFormat, ExportQuality, VideoCodec, VideoEncoder};
 use montage_session::{
     DialogueLineRequest, EditCommand, ExportOptions, RenderEngine, Session,
     list_voicevox_speakers, load_subtitle_file, place_subtitle_cues,
@@ -731,12 +731,16 @@ pub fn all_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "export_video",
-            description: "Render and encode the timeline to a video file using wgpu and system ffmpeg.",
+            description: "Render and encode the timeline to a video file (mp4, mov, webm, mkv, gif) using wgpu and system ffmpeg.",
             input_schema: json!({
                 "type": "object",
                 "required": ["output_path"],
                 "properties": {
                     "output_path": { "type": "string" },
+                    "format": { "type": "string", "enum": ["mp4", "mov", "webm", "mkv", "gif"] },
+                    "codec": { "type": "string", "enum": ["h264", "h265", "prores", "vp9", "gif"] },
+                    "quality": { "type": "string", "enum": ["low", "medium", "high", "maximum"] },
+                    "fps": { "type": "integer", "minimum": 1, "maximum": 120 },
                     "width": { "type": "integer", "minimum": 64 },
                     "height": { "type": "integer", "minimum": 64 },
                     "encoder": { "type": "string" }
@@ -2176,6 +2180,36 @@ pub fn dispatch_tool(
         }
         "export_video" => {
             let output_path = PathBuf::from(req_str(&args, "output_path")?);
+            let format = args
+                .get("format")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    ExportFormat::from_name(s)
+                        .ok_or_else(|| ToolboxError::InvalidArg(format!("unknown format: {s}")))
+                })
+                .transpose()?;
+            let codec = args
+                .get("codec")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    VideoCodec::from_name(s)
+                        .ok_or_else(|| ToolboxError::InvalidArg(format!("unknown codec: {s}")))
+                })
+                .transpose()?;
+            let quality = args
+                .get("quality")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    ExportQuality::from_name(s)
+                        .ok_or_else(|| ToolboxError::InvalidArg(format!("unknown quality: {s}")))
+                })
+                .transpose()?
+                .unwrap_or(ExportQuality::High);
+            let fps = args
+                .get("fps")
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0 && v <= 120)
+                .map(|v| FrameRate::new(v as u32, 1));
             let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
             let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
             let encoder = args
@@ -2191,8 +2225,12 @@ pub fn dispatch_tool(
                     session.project(),
                     &ExportOptions {
                         output_path,
+                        format,
+                        codec,
+                        quality,
                         width,
                         height,
+                        fps,
                         encoder,
                     },
                     |_, _| true,
@@ -2200,9 +2238,12 @@ pub fn dispatch_tool(
                 .map_err(|e| ToolboxError::Session(e.to_string()))?;
             Ok(ToolOutput::json(json!({
                 "output_path": report.output_path.display().to_string(),
+                "format": report.format.extension(),
+                "quality": report.quality.as_str(),
                 "frames_written": report.frames_written,
                 "width": report.width,
                 "height": report.height,
+                "fps": report.fps.to_f64(),
                 "encoder": report.encoder.ffmpeg_name(),
             })))
         }
