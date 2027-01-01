@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use image::{ImageBuffer, Rgba, RgbaImage};
 use montage_audio::{AudioPreviewPlayer, mix_project_audio, write_wav};
 use montage_core::{
-    AssetId, ClipId, ClipSource, FrameRate, MediaAsset, MediaKind, Project, TextOverlay, TrackKind,
-    Transform2D, frames_to_secs,
+    AssetId, Clip, ClipId, ClipSource, FrameRate, MediaAsset, MediaKind, Project, TextOverlay,
+    TrackKind, Transform2D, frames_to_secs,
 };
 use montage_gpu::{GpuCompositor, LayerFit, RenderLayer, TextRasterizer};
 use montage_media::{
@@ -135,6 +135,7 @@ pub struct RenderEngine {
     stream_decoders: HashMap<(AssetId, u32, u32), FfmpegStreamDecoder>,
     audio_pcm_cache: HashMap<(AssetId, u32), Vec<f32>>,
     waveform_cache: HashMap<AssetId, Vec<f32>>,
+    last_clip_base_sizes: HashMap<ClipId, [f32; 2]>,
 }
 
 impl Default for RenderEngine {
@@ -158,6 +159,7 @@ impl RenderEngine {
             stream_decoders: HashMap::new(),
             audio_pcm_cache: HashMap::new(),
             waveform_cache: HashMap::new(),
+            last_clip_base_sizes: HashMap::new(),
         }
     }
 
@@ -169,7 +171,36 @@ impl RenderEngine {
         self.stream_decoders.clear();
         self.audio_pcm_cache.clear();
         self.waveform_cache.clear();
+        self.last_clip_base_sizes.clear();
         self.portrait_composer.clear();
+    }
+
+    /// Returns the unscaled (`scale = 1.0`) visual dimensions of `clip` in canvas pixels,
+    /// matching the `wgpu` compositor's [`LayerFit`] sizing rules.
+    pub fn clip_canvas_base_size(&self, project: &Project, clip: &Clip) -> [f32; 2] {
+        if let Some(&size) = self.last_clip_base_sizes.get(&clip.id) {
+            return size;
+        }
+        let canvas_w = project.canvas.width.max(1) as f32;
+        let canvas_h = project.canvas.height.max(1) as f32;
+        match &clip.source {
+            ClipSource::Color { .. } => [canvas_w, canvas_h],
+            ClipSource::Media { asset_id, .. } => {
+                if let Some(asset) = project.asset(asset_id)
+                    && let (Some(src_w), Some(src_h)) = (asset.width, asset.height)
+                    && src_w > 0
+                    && src_h > 0
+                {
+                    return fit_contain_size(canvas_w, canvas_h, src_w as f32, src_h as f32);
+                }
+                [canvas_w, canvas_h]
+            }
+            ClipSource::Text(overlay) => [
+                overlay.box_width.unwrap_or(canvas_w * 0.85).max(32.0),
+                (overlay.font_size * overlay.line_height).max(32.0),
+            ],
+            ClipSource::Portrait(_) => [canvas_w * 0.5, canvas_h],
+        }
     }
 
     /// Ensures cached waveform peaks exist for every audio-bearing asset in `project`.
@@ -409,11 +440,16 @@ impl RenderEngine {
     ) -> Result<Vec<u8>, SessionError> {
         let width = width.max(2);
         let height = height.max(2);
-        let scale_ratio = width as f32 / project.canvas.width.max(1) as f32;
+        let canvas_w = project.canvas.width.max(1) as f32;
+        let canvas_h = project.canvas.height.max(1) as f32;
+        let scale_x_ratio = width as f32 / canvas_w;
+        let scale_y_ratio = height as f32 / canvas_h;
+        let scale_ratio = scale_x_ratio.min(scale_y_ratio);
         let fps = project.canvas.fps;
         let decoder = FfmpegDecoder::new(self.ffmpeg_paths.clone());
 
         struct PreparedLayer {
+            clip_id: ClipId,
             width: u32,
             height: u32,
             rgba: Vec<u8>,
@@ -435,25 +471,17 @@ impl RenderEngine {
                     continue;
                 }
                 let (eval_transform, effective_opacity) = match transform_override {
-                    Some((override_id, override_t)) if override_id == &clip.id => clip
-                        .evaluate_visual_with_transform(
-                            frame,
-                            project.canvas.width as f32,
-                            project.canvas.height as f32,
-                            override_t,
-                        ),
-                    _ => clip.evaluate_visual(
-                        frame,
-                        project.canvas.width as f32,
-                        project.canvas.height as f32,
-                    ),
+                    Some((override_id, override_t)) if override_id == &clip.id => {
+                        clip.evaluate_visual_with_transform(frame, canvas_w, canvas_h, override_t)
+                    }
+                    _ => clip.evaluate_visual(frame, canvas_w, canvas_h),
                 };
                 if effective_opacity <= 0.0 {
                     continue;
                 }
                 let scaled_transform = Transform2D {
-                    x: eval_transform.x * scale_ratio,
-                    y: eval_transform.y * scale_ratio,
+                    x: eval_transform.x * scale_x_ratio,
+                    y: eval_transform.y * scale_y_ratio,
                     ..eval_transform
                 };
 
@@ -466,6 +494,7 @@ impl RenderEngine {
                             (rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8,
                         ];
                         prepared.push(PreparedLayer {
+                            clip_id: clip.id.clone(),
                             width: 1,
                             height: 1,
                             rgba: px.to_vec(),
@@ -484,6 +513,7 @@ impl RenderEngine {
                         };
                         let raster = self.text_rasterizer.rasterize(&scaled_overlay, width);
                         prepared.push(PreparedLayer {
+                            clip_id: clip.id.clone(),
                             width: raster.width,
                             height: raster.height,
                             rgba: raster.rgba.clone(),
@@ -502,6 +532,7 @@ impl RenderEngine {
                             local_secs,
                         ) {
                             prepared.push(PreparedLayer {
+                                clip_id: clip.id.clone(),
                                 width: pf.width,
                                 height: pf.height,
                                 rgba: pf.rgba,
@@ -530,6 +561,7 @@ impl RenderEngine {
                                 }
                                 if let Some(cached) = self.still_cache.get(asset_id) {
                                     prepared.push(PreparedLayer {
+                                        clip_id: clip.id.clone(),
                                         width: cached.width,
                                         height: cached.height,
                                         rgba: cached.rgba.clone(),
@@ -600,6 +632,7 @@ impl RenderEngine {
                                 }
                                 if let Some(decoded) = self.video_cache.get(&cache_key) {
                                     prepared.push(PreparedLayer {
+                                        clip_id: clip.id.clone(),
                                         width: decoded.width,
                                         height: decoded.height,
                                         rgba: decoded.rgba.clone(),
@@ -616,6 +649,21 @@ impl RenderEngine {
                     }
                 }
             }
+        }
+
+        for p in &prepared {
+            let base_size = match p.fit {
+                LayerFit::Contain => {
+                    fit_contain_size(canvas_w, canvas_h, p.width as f32, p.height as f32)
+                }
+                LayerFit::Fill => [canvas_w, canvas_h],
+                LayerFit::Native => [
+                    p.width as f32 / scale_x_ratio.max(1e-4),
+                    p.height as f32 / scale_y_ratio.max(1e-4),
+                ],
+            };
+            self.last_clip_base_sizes
+                .insert(p.clip_id.clone(), base_size);
         }
 
         let layers: Vec<RenderLayer<'_>> = prepared
@@ -920,6 +968,13 @@ fn resample_peaks(peaks: &[f32], bins: usize) -> Vec<f32> {
     out
 }
 
+fn fit_contain_size(canvas_w: f32, canvas_h: f32, src_w: f32, src_h: f32) -> [f32; 2] {
+    let sw = src_w.max(1.0);
+    let sh = src_h.max(1.0);
+    let fit = (canvas_w / sw).min(canvas_h / sh);
+    [sw * fit, sh * fit]
+}
+
 fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, SessionError> {
     let img: RgbaImage = ImageBuffer::from_raw(width, height, rgba.to_vec())
         .ok_or_else(|| SessionError::Render("invalid RGBA buffer dimensions".into()))?;
@@ -1063,5 +1118,64 @@ mod tests {
             "expected color object to shift up: {cby} -> {cmy}"
         );
         assert_eq!(color_project.tracks[0].clips[0].transform.x, 0.0);
+    }
+
+    #[test]
+    fn clip_canvas_base_size_matches_contain_aspect_for_images() {
+        let engine = RenderEngine::new(None);
+        let mut project = Project::new("ImageBaseSizeTest");
+        // Default canvas is 1920x1080.
+        let square_asset = MediaAsset {
+            id: AssetId::new(),
+            name: "square".into(),
+            path: PathBuf::from("square.png"),
+            kind: MediaKind::Image,
+            width: Some(500),
+            height: Some(500),
+            fps: None,
+            duration_secs: 5.0,
+            has_audio: false,
+            sample_rate: None,
+            channels: None,
+        };
+        let wide_asset = MediaAsset {
+            id: AssetId::new(),
+            name: "wide".into(),
+            path: PathBuf::from("wide.png"),
+            kind: MediaKind::Image,
+            width: Some(2000),
+            height: Some(500),
+            fps: None,
+            duration_secs: 5.0,
+            has_audio: false,
+            sample_rate: None,
+            channels: None,
+        };
+        let square_clip = make_clip(ClipSource::Media {
+            asset_id: square_asset.id.clone(),
+            source_in_frame: 0,
+        });
+        let wide_clip = make_clip(ClipSource::Media {
+            asset_id: wide_asset.id.clone(),
+            source_in_frame: 0,
+        });
+        project.assets.push(square_asset);
+        project.assets.push(wide_asset);
+
+        let sq = engine.clip_canvas_base_size(&project, &square_clip);
+        assert!(
+            (sq[0] - 1080.0).abs() < 1e-2,
+            "square image width: {}",
+            sq[0]
+        );
+        assert!(
+            (sq[1] - 1080.0).abs() < 1e-2,
+            "square image height: {}",
+            sq[1]
+        );
+
+        let wd = engine.clip_canvas_base_size(&project, &wide_clip);
+        assert!((wd[0] - 1920.0).abs() < 1e-2, "wide image width: {}", wd[0]);
+        assert!((wd[1] - 480.0).abs() < 1e-2, "wide image height: {}", wd[1]);
     }
 }

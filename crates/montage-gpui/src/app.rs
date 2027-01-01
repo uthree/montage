@@ -64,8 +64,145 @@ use crate::keymap::{CommandId, Keymap};
 use crate::palette::{self, CommandAction, PaletteCommand, PaletteEntry, VISIBLE_ROWS};
 use crate::settings_window::{SettingsTab, SettingsWindow};
 
-const PREVIEW_WIDTH: u32 = 640;
-const PREVIEW_HEIGHT: u32 = 360;
+const PREVIEW_MAX_DIM: u32 = 640;
+const PREVIEW_PADDING: f32 = 16.0;
+const MIN_CLIP_SCALE: f32 = 0.05;
+const MAX_CLIP_SCALE: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeCorner {
+    fn sign(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (-1.0, -1.0),
+            Self::TopRight => (1.0, -1.0),
+            Self::BottomLeft => (-1.0, 1.0),
+            Self::BottomRight => (1.0, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreviewDisplayRect {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    display_scale: f32,
+}
+
+fn preview_render_dimensions(canvas_w: u32, canvas_h: u32) -> (u32, u32) {
+    let cw = canvas_w.max(2) as f32;
+    let ch = canvas_h.max(2) as f32;
+    let scale = (PREVIEW_MAX_DIM as f32 / cw.max(ch)).min(1.0);
+    let w = (((cw * scale).round() as u32) & !1).max(2);
+    let h = (((ch * scale).round() as u32) & !1).max(2);
+    (w, h)
+}
+
+fn preview_display_rect(
+    bounds: Bounds<Pixels>,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> PreviewDisplayRect {
+    let cw = canvas_w.max(1) as f32;
+    let ch = canvas_h.max(1) as f32;
+    let bw = f32::from(bounds.size.width).max(1.0);
+    let bh = f32::from(bounds.size.height).max(1.0);
+    let inner_w = (bw - PREVIEW_PADDING * 2.0).max(1.0);
+    let inner_h = (bh - PREVIEW_PADDING * 2.0).max(1.0);
+    let display_scale = (inner_w / cw).min(inner_h / ch).max(0.001);
+    let width = cw * display_scale;
+    let height = ch * display_scale;
+    let left = PREVIEW_PADDING + (inner_w - width) * 0.5;
+    let top = PREVIEW_PADDING + (inner_h - height) * 0.5;
+    PreviewDisplayRect {
+        left,
+        top,
+        width,
+        height,
+        display_scale,
+    }
+}
+
+fn compute_corner_resize(
+    original: Transform2D,
+    base_size: [f32; 2],
+    corner: ResizeCorner,
+    dx_canvas: f32,
+    dy_canvas: f32,
+    keep_aspect: bool,
+    from_center: bool,
+) -> Transform2D {
+    let sx0 = original.scale_x.clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+    let sy0 = original.scale_y.clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+    let bw = base_size[0].max(1.0);
+    let bh = base_size[1].max(1.0);
+    let (cx_sign, cy_sign) = corner.sign();
+
+    let theta = original.rotation_deg.to_radians();
+    let cos_t = theta.cos();
+    let sin_t = theta.sin();
+    let dx_local = dx_canvas * cos_t + dy_canvas * sin_t;
+    let dy_local = -dx_canvas * sin_t + dy_canvas * cos_t;
+
+    let mut next = original;
+    if from_center {
+        let vx0 = cx_sign * bw * sx0 * 0.5;
+        let vy0 = cy_sign * bh * sy0 * 0.5;
+        let vx1 = vx0 + dx_local;
+        let vy1 = vy0 + dy_local;
+        if keep_aspect {
+            let denom = (vx0 * vx0 + vy0 * vy0).max(1.0);
+            let raw_factor = (vx1 * vx0 + vy1 * vy0) / denom;
+            let min_factor = (MIN_CLIP_SCALE / sx0).max(MIN_CLIP_SCALE / sy0);
+            let max_factor = (MAX_CLIP_SCALE / sx0).min(MAX_CLIP_SCALE / sy0);
+            let factor = raw_factor.clamp(min_factor, max_factor);
+            next.scale_x = (sx0 * factor).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+            next.scale_y = (sy0 * factor).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+        } else {
+            let new_hx = cx_sign * vx1;
+            let new_hy = cy_sign * vy1;
+            next.scale_x = ((new_hx * 2.0) / bw).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+            next.scale_y = ((new_hy * 2.0) / bh).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+        }
+        return next;
+    }
+
+    let vx0 = cx_sign * bw * sx0;
+    let vy0 = cy_sign * bh * sy0;
+    let vx1 = vx0 + dx_local;
+    let vy1 = vy0 + dy_local;
+
+    if keep_aspect {
+        let denom = (vx0 * vx0 + vy0 * vy0).max(1.0);
+        let raw_factor = (vx1 * vx0 + vy1 * vy0) / denom;
+        let min_factor = (MIN_CLIP_SCALE / sx0).max(MIN_CLIP_SCALE / sy0);
+        let max_factor = (MAX_CLIP_SCALE / sx0).min(MAX_CLIP_SCALE / sy0);
+        let factor = raw_factor.clamp(min_factor, max_factor);
+        next.scale_x = (sx0 * factor).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+        next.scale_y = (sy0 * factor).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+    } else {
+        let new_w = cx_sign * vx1;
+        let new_h = cy_sign * vy1;
+        next.scale_x = (new_w / bw).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+        next.scale_y = (new_h / bh).clamp(MIN_CLIP_SCALE, MAX_CLIP_SCALE);
+    }
+
+    let dc_local_x = cx_sign * bw * (next.scale_x - sx0) * 0.5;
+    let dc_local_y = cy_sign * bh * (next.scale_y - sy0) * 0.5;
+    let dcx = dc_local_x * cos_t - dc_local_y * sin_t;
+    let dcy = dc_local_x * sin_t + dc_local_y * cos_t;
+    next.x = (original.x + dcx).round();
+    next.y = (original.y + dcy).round();
+    next
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RightTab {
@@ -110,7 +247,9 @@ enum TimelineDrag {
     },
     ScaleCanvasClip {
         clip_id: ClipId,
+        corner: ResizeCorner,
         original_transform: Transform2D,
+        base_size: [f32; 2],
         anchor_x: Pixels,
         anchor_y: Pixels,
         current_transform: Transform2D,
@@ -2374,14 +2513,10 @@ impl MontageApp {
             } => {
                 let bounds = self.preview_bounds.get();
                 let canvas = &self.session.project().canvas;
-                let cw = canvas.width.max(1) as f32;
-                let ch = canvas.height.max(1) as f32;
-                let bw = f32::from(bounds.size.width).max(1.0);
-                let bh = f32::from(bounds.size.height).max(1.0);
-                let display_scale = (bw / cw).min(bh / ch).max(0.01);
+                let disp = preview_display_rect(bounds, canvas.width, canvas.height);
 
-                let dx_canvas = f32::from(event.position.x - anchor_x) / display_scale;
-                let dy_canvas = f32::from(event.position.y - anchor_y) / display_scale;
+                let dx_canvas = f32::from(event.position.x - anchor_x) / disp.display_scale;
+                let dy_canvas = f32::from(event.position.y - anchor_y) / disp.display_scale;
                 let mut next = original_transform;
                 next.x = (original_transform.x + dx_canvas).round();
                 next.y = (original_transform.y + dy_canvas).round();
@@ -2398,21 +2533,35 @@ impl MontageApp {
             }
             TimelineDrag::ScaleCanvasClip {
                 clip_id,
+                corner,
                 original_transform,
+                base_size,
                 anchor_x,
                 anchor_y,
                 current_transform: prev_transform,
             } => {
-                let dx = f32::from(event.position.x - anchor_x);
-                let dy = f32::from(event.position.y - anchor_y);
-                let delta = (dx + dy) * 0.004;
-                let factor = (1.0 + delta).clamp(0.1, 4.0);
-                let mut next = original_transform;
-                next.scale_x = (original_transform.scale_x * factor).clamp(0.05, 5.0);
-                next.scale_y = (original_transform.scale_y * factor).clamp(0.05, 5.0);
+                let bounds = self.preview_bounds.get();
+                let canvas = &self.session.project().canvas;
+                let disp = preview_display_rect(bounds, canvas.width, canvas.height);
+
+                let dx_canvas = f32::from(event.position.x - anchor_x) / disp.display_scale;
+                let dy_canvas = f32::from(event.position.y - anchor_y) / disp.display_scale;
+                let keep_aspect = !event.modifiers.shift;
+                let from_center = event.modifiers.alt;
+                let next = compute_corner_resize(
+                    original_transform,
+                    base_size,
+                    corner,
+                    dx_canvas,
+                    dy_canvas,
+                    keep_aspect,
+                    from_center,
+                );
                 self.drag = Some(TimelineDrag::ScaleCanvasClip {
                     clip_id,
+                    corner,
                     original_transform,
+                    base_size,
                     anchor_x,
                     anchor_y,
                     current_transform: next,
@@ -3274,151 +3423,181 @@ impl MontageApp {
         let bounds_tracker = Rc::clone(&self.preview_bounds);
         let bounds = self.preview_bounds.get();
         let canvas_cfg = &self.session.project().canvas;
-        let cw = canvas_cfg.width.max(1) as f32;
-        let ch = canvas_cfg.height.max(1) as f32;
-        let bw = f32::from(bounds.size.width).max(1.0);
-        let bh = f32::from(bounds.size.height).max(1.0);
-        let display_scale = (bw / cw).min(bh / ch);
-        let disp_w = cw * display_scale;
-        let disp_h = ch * display_scale;
-        let disp_left = (bw - disp_w) * 0.5;
-        let disp_top = (bh - disp_h) * 0.5;
+        let disp = preview_display_rect(bounds, canvas_cfg.width, canvas_cfg.height);
 
         // Build on-canvas drag & resize gizmo for the currently selected visual clip.
         let playhead = self.session.playhead_frame();
-        let gizmo = self
-            .session
-            .selected_clip_id()
-            .and_then(|cid| self.session.project().find_clip(cid))
-            .filter(|(track, clip)| track.kind == TrackKind::Video && clip.contains_frame(playhead))
-            .map(|(_, clip)| {
-                let cid_move = clip.id.clone();
-                let cid_scale = clip.id.clone();
-                let active_t = match &self.drag {
-                    Some(TimelineDrag::MoveCanvasClip {
-                        clip_id,
-                        current_transform,
-                        ..
-                    })
-                    | Some(TimelineDrag::ScaleCanvasClip {
-                        clip_id,
-                        current_transform,
-                        ..
-                    }) if clip_id == &clip.id => *current_transform,
-                    _ => clip.transform,
-                };
-                let orig_t = clip.transform;
-                let cx_px = disp_left + disp_w * 0.5 + active_t.x * display_scale;
-                let cy_px = disp_top + disp_h * 0.5 + active_t.y * display_scale;
-                let box_w = (disp_w * 0.36 * active_t.scale_x).clamp(48.0, disp_w.max(64.0));
-                let box_h = (disp_h * 0.28 * active_t.scale_y).clamp(32.0, disp_h.max(48.0));
-                let left_px = cx_px - box_w * 0.5;
-                let top_px = cy_px - box_h * 0.5;
+        let gizmo =
+            self.session
+                .selected_clip_id()
+                .and_then(|cid| self.session.project().find_clip(cid))
+                .filter(|(track, clip)| {
+                    track.kind == TrackKind::Video && clip.contains_frame(playhead)
+                })
+                .map(|(_, clip)| {
+                    let cid_move = clip.id.clone();
+                    let cid_scale = clip.id.clone();
+                    let active_t = match &self.drag {
+                        Some(TimelineDrag::MoveCanvasClip {
+                            clip_id,
+                            current_transform,
+                            ..
+                        })
+                        | Some(TimelineDrag::ScaleCanvasClip {
+                            clip_id,
+                            current_transform,
+                            ..
+                        }) if clip_id == &clip.id => *current_transform,
+                        _ => clip.transform,
+                    };
+                    let orig_t = clip.transform;
+                    let base_size = self
+                        .renderer
+                        .clip_canvas_base_size(self.session.project(), clip);
+                    let cx_px = disp.left + disp.width * 0.5 + active_t.x * disp.display_scale;
+                    let cy_px = disp.top + disp.height * 0.5 + active_t.y * disp.display_scale;
+                    let box_w =
+                        (base_size[0] * active_t.scale_x.abs() * disp.display_scale).max(8.0);
+                    let box_h =
+                        (base_size[1] * active_t.scale_y.abs() * disp.display_scale).max(8.0);
+                    let left_px = cx_px - box_w * 0.5;
+                    let top_px = cy_px - box_h * 0.5;
 
-                let corner_handle = |id: &'static str, cid: ClipId, orig: Transform2D| {
+                    let scale_label = if (active_t.scale_x - active_t.scale_y).abs() < 0.005 {
+                        format!("{:.0}%", active_t.scale_x * 100.0)
+                    } else {
+                        format!(
+                            "{:.0}%×{:.0}%",
+                            active_t.scale_x * 100.0,
+                            active_t.scale_y * 100.0
+                        )
+                    };
+                    let badge_inside = top_px < 22.0;
+
+                    let corner_handle =
+                        |id: &'static str, corner: ResizeCorner, cid: ClipId, orig: Transform2D| {
+                            let handle = div()
+                                .id(id)
+                                .w(px(12.))
+                                .h(px(12.))
+                                .rounded(px(2.))
+                                .bg(theme.colors.accent)
+                                .border_1()
+                                .border_color(theme.colors.on_accent);
+                            let handle = match corner {
+                                ResizeCorner::TopLeft | ResizeCorner::BottomRight => {
+                                    handle.cursor_nwse_resize()
+                                }
+                                ResizeCorner::TopRight | ResizeCorner::BottomLeft => {
+                                    handle.cursor_nesw_resize()
+                                }
+                            };
+                            handle.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.drag = Some(TimelineDrag::ScaleCanvasClip {
+                                        clip_id: cid.clone(),
+                                        corner,
+                                        original_transform: orig,
+                                        base_size,
+                                        anchor_x: event.position.x,
+                                        anchor_y: event.position.y,
+                                        current_transform: orig,
+                                    });
+                                    cx.notify();
+                                }),
+                            )
+                        };
+
                     div()
-                        .id(id)
-                        .w(px(10.))
-                        .h(px(10.))
-                        .rounded(px(2.))
-                        .bg(theme.colors.accent)
+                        .id("preview-gizmo-box")
+                        .absolute()
+                        .left(px(left_px))
+                        .top(px(top_px))
+                        .w(px(box_w))
+                        .h(px(box_h))
                         .border_1()
-                        .border_color(theme.colors.on_accent)
-                        .cursor_nwse_resize()
+                        .border_color(theme.colors.accent)
+                        .bg(theme.colors.accent.opacity(0.08))
+                        .cursor_grab()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.drag = Some(TimelineDrag::ScaleCanvasClip {
-                                    clip_id: cid.clone(),
-                                    original_transform: orig,
+                                this.drag = Some(TimelineDrag::MoveCanvasClip {
+                                    clip_id: cid_move.clone(),
+                                    original_transform: orig_t,
                                     anchor_x: event.position.x,
                                     anchor_y: event.position.y,
-                                    current_transform: orig,
+                                    current_transform: orig_t,
                                 });
                                 cx.notify();
                             }),
                         )
-                };
-
-                div()
-                    .id("preview-gizmo-box")
-                    .absolute()
-                    .left(px(left_px))
-                    .top(px(top_px))
-                    .w(px(box_w))
-                    .h(px(box_h))
-                    .border_1()
-                    .border_color(theme.colors.accent)
-                    .bg(theme.colors.accent.opacity(0.08))
-                    .cursor_grab()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.drag = Some(TimelineDrag::MoveCanvasClip {
-                                clip_id: cid_move.clone(),
-                                original_transform: orig_t,
-                                anchor_x: event.position.x,
-                                anchor_y: event.position.y,
-                                current_transform: orig_t,
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-18.))
-                            .left(px(0.))
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(px(3.))
-                            .bg(theme.colors.accent)
-                            .text_xs()
-                            .text_color(theme.colors.on_accent)
-                            .child(format!(
-                                "X:{:.0} Y:{:.0} {:.0}%",
-                                active_t.x,
-                                active_t.y,
-                                active_t.scale_x * 100.0
-                            )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-5.))
-                            .left(px(-5.))
-                            .child(corner_handle("gizmo-tl", cid_scale.clone(), orig_t)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-5.))
-                            .right(px(-5.))
-                            .child(corner_handle("gizmo-tr", cid_scale.clone(), orig_t)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(-5.))
-                            .left(px(-5.))
-                            .child(corner_handle("gizmo-bl", cid_scale.clone(), orig_t)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(-5.))
-                            .right(px(-5.))
-                            .child(corner_handle("gizmo-br", cid_scale, orig_t)),
-                    )
-            });
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(if badge_inside { 4. } else { -20. }))
+                                .left(px(if badge_inside { 4. } else { 0. }))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(theme.colors.accent)
+                                .text_xs()
+                                .text_color(theme.colors.on_accent)
+                                .child(format!(
+                                    "X:{:.0} Y:{:.0} {}",
+                                    active_t.x, active_t.y, scale_label
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-6.))
+                                .left(px(-6.))
+                                .child(corner_handle(
+                                    "gizmo-tl",
+                                    ResizeCorner::TopLeft,
+                                    cid_scale.clone(),
+                                    orig_t,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(-6.))
+                                .right(px(-6.))
+                                .child(corner_handle(
+                                    "gizmo-tr",
+                                    ResizeCorner::TopRight,
+                                    cid_scale.clone(),
+                                    orig_t,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(-6.))
+                                .left(px(-6.))
+                                .child(corner_handle(
+                                    "gizmo-bl",
+                                    ResizeCorner::BottomLeft,
+                                    cid_scale.clone(),
+                                    orig_t,
+                                )),
+                        )
+                        .child(div().absolute().bottom(px(-6.)).right(px(-6.)).child(
+                            corner_handle("gizmo-br", ResizeCorner::BottomRight, cid_scale, orig_t),
+                        ))
+                });
 
         let viewport = div()
             .relative()
             .flex_1()
             .w_full()
             .min_h(px(0.))
+            .p(px(PREVIEW_PADDING))
             .rounded(theme.shape.radius_md)
             .bg(theme.colors.background)
             .flex()
@@ -3440,7 +3619,7 @@ impl MontageApp {
                     |_, _, _, _| {},
                 )
                 .absolute()
-                .size_full(),
+                .inset_0(),
             )
             .when_some(gizmo, |el, g| el.child(g));
 
@@ -3664,25 +3843,34 @@ impl MontageApp {
                     })),
             )
             .child(
-                Slider::new(((t_val.scale_x - 0.1) / 3.9).clamp(0.0, 1.0))
-                    .id("sl-scale")
-                    .label(self.tr(Key::InspectorScale))
-                    .readout_with(|v| format!("{:.2}x", 0.1 + v * 3.9).into())
-                    .on_change(cx.listener(|this, &v: &f32, _, cx| {
-                        let s = 0.1 + v * 3.9;
-                        this.adjust_selected_clip(
-                            |c| {
-                                let mut t = c.transform;
-                                t.scale_x = s;
-                                t.scale_y = s;
-                                EditCommand::UpdateClipTransform {
-                                    clip_id: c.id.clone(),
-                                    transform: t,
-                                }
-                            },
-                            cx,
-                        );
-                    })),
+                Slider::new(
+                    ((t_val.scale_x - MIN_CLIP_SCALE) / (MAX_CLIP_SCALE - MIN_CLIP_SCALE))
+                        .clamp(0.0, 1.0),
+                )
+                .id("sl-scale")
+                .label(self.tr(Key::InspectorScale))
+                .readout_with(|v| {
+                    format!(
+                        "{:.2}x",
+                        MIN_CLIP_SCALE + v * (MAX_CLIP_SCALE - MIN_CLIP_SCALE)
+                    )
+                    .into()
+                })
+                .on_change(cx.listener(|this, &v: &f32, _, cx| {
+                    let s = MIN_CLIP_SCALE + v * (MAX_CLIP_SCALE - MIN_CLIP_SCALE);
+                    this.adjust_selected_clip(
+                        |c| {
+                            let mut t = c.transform;
+                            t.scale_x = s;
+                            t.scale_y = s;
+                            EditCommand::UpdateClipTransform {
+                                clip_id: c.id.clone(),
+                                transform: t,
+                            }
+                        },
+                        cx,
+                    );
+                })),
             )
             .child(
                 Slider::new(((t_val.rotation_deg + 180.0) / 360.0).clamp(0.0, 1.0))
@@ -5195,16 +5383,125 @@ fn render_preview_image(
     frame: u64,
     transform_override: Option<(&ClipId, Transform2D)>,
 ) -> Option<Arc<RenderImage>> {
+    let (pw, ph) = preview_render_dimensions(project.canvas.width, project.canvas.height);
     let rgba = renderer
-        .render_frame_with_transform_override(
-            project,
-            frame,
-            PREVIEW_WIDTH,
-            PREVIEW_HEIGHT,
-            transform_override,
-        )
+        .render_frame_with_transform_override(project, frame, pw, ph, transform_override)
         .ok()?;
-    let img = RgbaImage::from_raw(PREVIEW_WIDTH, PREVIEW_HEIGHT, rgba)?;
+    let img = RgbaImage::from_raw(pw, ph, rgba)?;
     let frame = Frame::new(img);
     Some(Arc::new(RenderImage::new(smallvec![frame])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corner_resize_anchors_opposite_corner_for_all_four_corners() {
+        let base = [1000.0, 1000.0];
+        let orig = Transform2D::default();
+
+        // Dragging BottomRight inward by (-200, -200) shrinks to 800x800 keeping TopLeft at (-500, -500).
+        let br = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::BottomRight,
+            -200.0,
+            -200.0,
+            true,
+            false,
+        );
+        assert!((br.scale_x - 0.8).abs() < 1e-4, "br scale_x={}", br.scale_x);
+        assert!((br.scale_y - 0.8).abs() < 1e-4, "br scale_y={}", br.scale_y);
+        assert!((br.x - (-100.0)).abs() < 1e-3, "br x={}", br.x);
+        assert!((br.y - (-100.0)).abs() < 1e-3, "br y={}", br.y);
+
+        // Dragging TopLeft outward by (-200, -200) grows to 1200x1200 keeping BottomRight at (+500, +500).
+        let tl = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::TopLeft,
+            -200.0,
+            -200.0,
+            true,
+            false,
+        );
+        assert!((tl.scale_x - 1.2).abs() < 1e-4, "tl scale_x={}", tl.scale_x);
+        assert!((tl.scale_y - 1.2).abs() < 1e-4, "tl scale_y={}", tl.scale_y);
+        assert!((tl.x - (-100.0)).abs() < 1e-3, "tl x={}", tl.x);
+        assert!((tl.y - (-100.0)).abs() < 1e-3, "tl y={}", tl.y);
+
+        // Dragging TopRight outward by (+200, -200) grows to 1200x1200 keeping BottomLeft at (-500, +500).
+        let tr = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::TopRight,
+            200.0,
+            -200.0,
+            true,
+            false,
+        );
+        assert!((tr.scale_x - 1.2).abs() < 1e-4, "tr scale_x={}", tr.scale_x);
+        assert!((tr.scale_y - 1.2).abs() < 1e-4, "tr scale_y={}", tr.scale_y);
+        assert!((tr.x - 100.0).abs() < 1e-3, "tr x={}", tr.x);
+        assert!((tr.y - (-100.0)).abs() < 1e-3, "tr y={}", tr.y);
+
+        // Dragging BottomLeft outward by (-200, +200) grows to 1200x1200 keeping TopRight at (+500, -500).
+        let bl = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::BottomLeft,
+            -200.0,
+            200.0,
+            true,
+            false,
+        );
+        assert!((bl.scale_x - 1.2).abs() < 1e-4, "bl scale_x={}", bl.scale_x);
+        assert!((bl.scale_y - 1.2).abs() < 1e-4, "bl scale_y={}", bl.scale_y);
+        assert!((bl.x - (-100.0)).abs() < 1e-3, "bl x={}", bl.x);
+        assert!((bl.y - 100.0).abs() < 1e-3, "bl y={}", bl.y);
+    }
+
+    #[test]
+    fn corner_resize_supports_center_anchor_and_non_uniform_scale() {
+        let base = [1000.0, 500.0];
+        let orig = Transform2D::default();
+
+        // Alt-drag from center: moving BottomRight by (+100, +50) grows by 1.2x without moving center.
+        let centered = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::BottomRight,
+            100.0,
+            50.0,
+            true,
+            true,
+        );
+        assert!((centered.scale_x - 1.2).abs() < 1e-4);
+        assert!((centered.scale_y - 1.2).abs() < 1e-4);
+        assert_eq!(centered.x, 0.0);
+        assert_eq!(centered.y, 0.0);
+
+        // Shift-drag (free aspect): moving BottomRight by (+200, -100) stretches X to 1.2 and shrinks Y to 0.8.
+        let free = compute_corner_resize(
+            orig,
+            base,
+            ResizeCorner::BottomRight,
+            200.0,
+            -100.0,
+            false,
+            false,
+        );
+        assert!((free.scale_x - 1.2).abs() < 1e-4);
+        assert!((free.scale_y - 0.8).abs() < 1e-4);
+        assert!((free.x - 100.0).abs() < 1e-3);
+        assert!((free.y - (-50.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn preview_render_dimensions_preserves_canvas_aspect() {
+        assert_eq!(preview_render_dimensions(1920, 1080), (640, 360));
+        assert_eq!(preview_render_dimensions(1080, 1920), (360, 640));
+        assert_eq!(preview_render_dimensions(1080, 1080), (640, 640));
+    }
 }
