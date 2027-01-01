@@ -3015,72 +3015,95 @@ impl Render for MontageApp {
 
         let export_dialog = render_export_dialog(self, window, cx);
 
-        WindowFrame::new()
+        div()
+            .id("montage-workspace-key-scope")
             .size_full()
-            .flex()
-            .flex_col()
-            .font(theme.typography.ui.clone())
-            .text_color(theme.colors.text)
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.handle_key_down(event, window, cx);
+            }))
             .child(
-                div()
-                    .id("montage-workspace-root")
-                    .relative()
+                WindowFrame::new()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .track_focus(&self.root_focus)
-                    .on_drag_move::<ExternalPaths>(cx.listener(
-                        |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
-                            let has_supported = has_any_droppable_candidate(event.drag(cx).paths());
-                            this.update_external_drag_hover(has_supported, DropTarget::Library, cx);
-                        },
-                    ))
-                    .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        this.handle_external_drop(paths, DropTarget::Library, cx);
-                    }))
-                    .on_key_down(cx.listener(|this, event, window, cx| {
-                        this.handle_key_down(event, window, cx);
-                    }))
-                    .on_mouse_move(cx.listener(|this, event, _, cx| {
-                        this.handle_timeline_mouse_move(event, cx);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, event, _, cx| {
-                            this.handle_timeline_mouse_up(event, cx);
-                        }),
-                    )
-                    .child(title_bar)
-                    .when_some(export_bar, |el, bar| el.child(bar))
+                    .font(theme.typography.ui.clone())
+                    .text_color(theme.colors.text)
                     .child(
                         div()
-                            .flex_1()
-                            .min_h(px(0.))
+                            .id("montage-workspace-root")
+                            .relative()
+                            .size_full()
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
-                            .p(px(8.))
+                            .on_drag_move::<ExternalPaths>(cx.listener(
+                                |this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                                    let has_supported =
+                                        has_any_droppable_candidate(event.drag(cx).paths());
+                                    this.update_external_drag_hover(
+                                        has_supported,
+                                        DropTarget::Library,
+                                        cx,
+                                    );
+                                },
+                            ))
+                            .on_drop::<ExternalPaths>(cx.listener(
+                                |this, paths: &ExternalPaths, _, cx| {
+                                    this.handle_external_drop(paths, DropTarget::Library, cx);
+                                },
+                            ))
+                            .on_mouse_move(cx.listener(|this, event, _, cx| {
+                                this.handle_timeline_mouse_move(event, cx);
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, event, _, cx| {
+                                    this.handle_timeline_mouse_up(event, cx);
+                                }),
+                            )
+                            .child(title_bar)
+                            // Track root focus on the workspace body rather than an ancestor of
+                            // `TitleBar`: `track_focus` calls `window.prevent_default()` on
+                            // mouse-down, which suppresses Windows' `WM_NCLBUTTONDOWN` /
+                            // `WM_NCLBUTTONDBLCLK` drag and maximize handling.
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h(px(280.))
+                                    .min_h(px(0.))
                                     .flex()
-                                    .flex_row()
-                                    .gap(px(8.))
-                                    .child(media_panel)
-                                    .child(preview_panel)
-                                    .child(right_panel),
+                                    .flex_col()
+                                    .track_focus(&self.root_focus)
+                                    .when_some(export_bar, |el, bar| el.child(bar))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h(px(0.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.))
+                                            .p(px(8.))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_h(px(280.))
+                                                    .flex()
+                                                    .flex_row()
+                                                    .gap(px(8.))
+                                                    .child(media_panel)
+                                                    .child(preview_panel)
+                                                    .child(right_panel),
+                                            )
+                                            .child(timeline_panel),
+                                    )
+                                    .child(status_bar),
                             )
-                            .child(timeline_panel),
-                    )
-                    .child(status_bar)
-                    .when_some(render_app_menu(self, window, cx), |el, menu| el.child(menu))
-                    .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
-                    .when_some(export_dialog, |el, dialog| el.child(dialog))
-                    .when_some(self.render_palette(cx), |el, palette| el.child(palette))
-                    .when_some(self.render_drop_overlay(cx), |el, overlay| {
-                        el.child(overlay)
-                    }),
+                            .when_some(render_app_menu(self, window, cx), |el, menu| el.child(menu))
+                            .when_some(self.render_clip_context_menu(cx), |el, menu| el.child(menu))
+                            .when_some(export_dialog, |el, dialog| el.child(dialog))
+                            .when_some(self.render_palette(cx), |el, palette| el.child(palette))
+                            .when_some(self.render_drop_overlay(cx), |el, overlay| {
+                                el.child(overlay)
+                            }),
+                    ),
             )
     }
 }

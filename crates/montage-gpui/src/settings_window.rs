@@ -1642,57 +1642,64 @@ impl Render for SettingsWindow {
 
         let status_bar = StatusBar::new().message(self.status.clone());
 
-        WindowFrame::new()
+        div()
+            .id("settings-key-scope")
             .size_full()
-            .flex()
-            .flex_col()
-            .font(theme.typography.ui.clone())
-            .text_color(theme.colors.text)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_key_down(event, window, cx);
+            }))
             .child(
-                div()
-                    .id("settings-root")
+                WindowFrame::new()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        this.handle_key_down(event, window, cx);
-                    }))
-                    .child(title_bar)
+                    .font(theme.typography.ui.clone())
+                    .text_color(theme.colors.text)
                     .child(
                         div()
-                            .flex_1()
-                            .min_h_0()
+                            .id("settings-root")
+                            .size_full()
                             .flex()
-                            .flex_row()
-                            .child(self.render_nav(window, cx))
+                            .flex_col()
+                            .child(title_bar)
+                            // Keep `track_focus` off `TitleBar`'s ancestors so native window
+                            // dragging and double-click maximize are not prevented on Windows.
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_h_0()
                                     .flex()
-                                    .flex_col()
-                                    .bg(theme.colors.surface)
+                                    .flex_row()
+                                    .track_focus(&self.focus)
+                                    .child(self.render_nav(window, cx))
                                     .child(
                                         div()
-                                            .id("settings-body")
                                             .flex_1()
-                                            .min_h_0()
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.body_scroll)
-                                            .px(theme.spacing.xl)
-                                            .py(theme.spacing.lg)
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .bg(theme.colors.surface)
                                             .child(
                                                 div()
-                                                    .w_full()
-                                                    .max_w(theme.density.form_width)
-                                                    .flex()
-                                                    .flex_col()
-                                                    .children(page_header)
-                                                    .child(body),
-                                            ),
-                                    )
-                                    .child(status_bar),
+                                                    .id("settings-body")
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&self.body_scroll)
+                                                    .px(theme.spacing.xl)
+                                                    .py(theme.spacing.lg)
+                                                    .child(
+                                                        div()
+                                                            .w_full()
+                                                            .max_w(theme.density.form_width)
+                                                            .flex()
+                                                            .flex_col()
+                                                            .children(page_header)
+                                                            .child(body),
+                                                    ),
+                                            )
+                                            .child(status_bar),
+                                    ),
                             ),
                     ),
             )
