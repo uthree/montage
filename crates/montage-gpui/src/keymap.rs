@@ -203,118 +203,15 @@ pub fn find_command(id: &str) -> Option<&'static BindableCommand> {
     BINDABLE_COMMANDS.iter().find(|cmd| cmd.id == id)
 }
 
-/// Normalizes a portable keystroke string (canonical modifier order, lowercase key).
+/// Normalizes a portable keystroke string via [`atelier::normalize_portable`].
 pub fn normalize_portable(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().to_lowercase();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let mut secondary = false;
-    let mut ctrl = false;
-    let mut alt = false;
-    let mut shift = false;
-    let mut key: Option<String> = None;
-
-    // Handle trailing `-` key (e.g. `secondary--`).
-    let (prefix, trailing_dash) = if let Some(p) = trimmed.strip_suffix("--") {
-        (p, true)
-    } else if trimmed == "-" {
-        ("", true)
-    } else {
-        (trimmed.as_str(), false)
-    };
-
-    if trailing_dash {
-        key = Some("-".to_string());
-    }
-
-    for part in prefix.split('-').filter(|p| !p.is_empty()) {
-        match part {
-            "secondary" => secondary = true,
-            "ctrl" | "control" => {
-                if cfg!(target_os = "macos") {
-                    ctrl = true;
-                } else {
-                    secondary = true;
-                }
-            }
-            "cmd" | "super" | "platform" | "meta" => {
-                if cfg!(target_os = "macos") {
-                    secondary = true;
-                } else {
-                    ctrl = true;
-                }
-            }
-            "alt" | "option" => alt = true,
-            "shift" => shift = true,
-            other => {
-                if key.is_some() {
-                    return None;
-                }
-                key = Some(other.to_string());
-            }
-        }
-    }
-
-    let key = key?;
-    if is_modifier_only_key(&key) {
-        return None;
-    }
-
-    let mut parts = Vec::new();
-    if secondary {
-        parts.push("secondary");
-    }
-    if ctrl {
-        parts.push("ctrl");
-    }
-    if alt {
-        parts.push("alt");
-    }
-    if shift {
-        parts.push("shift");
-    }
-    parts.push(&key);
-    Some(parts.join("-"))
+    atelier::normalize_portable(raw)
 }
 
-fn is_modifier_only_key(key: &str) -> bool {
-    matches!(
-        key,
-        "control" | "ctrl" | "shift" | "alt" | "option" | "platform" | "meta" | "super" | "cmd"
-    )
-}
-
-/// Converts a live GPUI [`Keystroke`] into a normalized portable keystroke string.
+/// Converts a live GPUI [`Keystroke`] into a normalized portable keystroke string via
+/// [`atelier::keystroke_to_portable`].
 pub fn keystroke_to_portable(ks: &Keystroke) -> Option<String> {
-    let key = ks.key.to_lowercase();
-    if key.is_empty() || is_modifier_only_key(&key) {
-        return None;
-    }
-
-    let mut parts: Vec<String> = Vec::new();
-    let is_secondary = if cfg!(target_os = "macos") {
-        ks.modifiers.platform
-    } else {
-        ks.modifiers.control || ks.modifiers.platform
-    };
-    let is_ctrl = cfg!(target_os = "macos") && ks.modifiers.control;
-
-    if is_secondary {
-        parts.push("secondary".into());
-    }
-    if is_ctrl {
-        parts.push("ctrl".into());
-    }
-    if ks.modifiers.alt {
-        parts.push("alt".into());
-    }
-    if ks.modifiers.shift {
-        parts.push("shift".into());
-    }
-    parts.push(key);
-    Some(parts.join("-"))
+    atelier::keystroke_to_portable(ks)
 }
 
 /// Formats a portable keystroke string for human-readable UI display.

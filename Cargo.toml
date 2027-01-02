@@ -25,12 +25,13 @@ montage-session = { path = "crates/montage-session", version = "0.1.0" }
 montage-toolbox = { path = "crates/montage-toolbox", version = "0.1.0" }
 
 # Atelier design system & shared creator-tool infrastructure (pinned to main).
-atelier = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c", features = ["runtime-shaders", "terminal"] }
-atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
-atelier-i18n = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
+atelier = { git = "https://github.com/uthree/atelier", rev = "db17b2b67b545534f942f9b69fb98049fe5c95f8", features = ["runtime-shaders", "terminal"] }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "db17b2b67b545534f942f9b69fb98049fe5c95f8" }
+atelier-i18n = { git = "https://github.com/uthree/atelier", rev = "db17b2b67b545534f942f9b69fb98049fe5c95f8" }
 
 # Desktop UI toolkit (pinned to match Atelier).
-gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui = { package = "gpui-pre", version = "=0.3.10" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["runtime_shaders", "wayland", "x11"] }
 
 # GPU compositing & shaders (matches Atelier's wgpu major version to avoid duplicate builds).
 wgpu = "25"
@@ -77,7 +78,7 @@ debug = 1
 [profile.dev.package.montage-gpui]
 opt-level = 0
 
-[profile.dev.package.gpui]
+[profile.dev.package.gpui-pre]
 opt-level = 1
 
 [profile.release]

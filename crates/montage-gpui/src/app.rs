@@ -28,7 +28,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Bounds, Context, DragMoveEvent, Entity, ExternalPaths, ImageSource,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent,
     SharedString, Size, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBounds,
     WindowHandle, WindowOptions, canvas, div, img, px,
 };
@@ -759,7 +759,7 @@ impl MontageApp {
         self.palette_selected = 0;
         self.palette_input.update(cx, |input, cx| {
             input.set_text("", cx);
-            input.focus(window);
+            input.focus(window, cx);
         });
         cx.notify();
     }
@@ -769,7 +769,7 @@ impl MontageApp {
             return;
         }
         self.palette_open = false;
-        self.root_focus.focus(window);
+        self.root_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -2059,7 +2059,7 @@ impl MontageApp {
             .is_some_and(|menu| menu.nonce == expected_nonce)
         {
             self.clip_context_menu = None;
-            window.focus(&self.root_focus);
+            window.focus(&self.root_focus, cx);
             cx.notify();
         }
     }
@@ -2855,7 +2855,7 @@ impl MontageApp {
         }
     }
 
-    fn handle_timeline_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn handle_timeline_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Lines(p) => (p.x * 24.0, p.y * 24.0),
             ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
@@ -3115,58 +3115,23 @@ impl MontageApp {
             return None;
         }
         let drag = self.external_drag?;
-        let theme = cx.theme().clone();
-        let (title, subtitle, border_color, icon_color) = if !drag.has_supported {
+        let (title, subtitle) = if !drag.has_supported {
             (
                 self.tr(Key::MediaDropUnsupportedTitle),
                 self.tr(Key::MediaDropUnsupportedHint),
-                theme.colors.warning,
-                theme.colors.warning,
             )
         } else {
             let title = match drag.target {
                 DropTarget::Library => self.tr(Key::MediaDropLibraryTitle),
                 DropTarget::Timeline => self.tr(Key::MediaDropTimelineTitle),
             };
-            (
-                title,
-                self.tr(Key::MediaDropSupportedHint),
-                theme.colors.accent,
-                theme.colors.accent,
-            )
+            (title, self.tr(Key::MediaDropSupportedHint))
         };
 
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.colors.background.opacity(0.55))
-                .p(px(24.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(10.))
-                        .px(px(32.))
-                        .py(px(24.))
-                        .rounded(theme.shape.radius_lg)
-                        .bg(theme.colors.overlay)
-                        .border_2()
-                        .border_color(border_color)
-                        .shadow(theme.elevation.high.clone())
-                        .child(Icon::new(IconName::Folder).size(px(32.)).color(icon_color))
-                        .child(Label::new(title).size(TextSize::Large))
-                        .child(
-                            Label::new(subtitle)
-                                .size(TextSize::Small)
-                                .color(TextColor::Muted),
-                        ),
-                ),
+            atelier::DropOverlay::new(title)
+                .detail(subtitle)
+                .accepted(drag.has_supported),
         )
     }
     /// Renders the modal command palette overlay above the workspace.
@@ -5233,7 +5198,7 @@ impl MontageApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .on_scroll_wheel(cx.listener(|this, event, _, cx| {
+                    .on_scroll(cx.listener(|this, event, _, cx| {
                         this.handle_timeline_wheel(event, cx);
                     }))
                     .child(toolbar)
