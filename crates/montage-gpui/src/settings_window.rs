@@ -463,7 +463,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.capturing = Some(CaptureTarget { command, slot });
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -1655,51 +1655,44 @@ impl Render for SettingsWindow {
                     .flex_col()
                     .font(theme.typography.ui.clone())
                     .text_color(theme.colors.text)
+                    .title_bar(title_bar)
+                    .body_focus(&self.focus)
                     .child(
                         div()
                             .id("settings-root")
+                            .flex_1()
+                            .min_h_0()
                             .size_full()
                             .flex()
-                            .flex_col()
-                            .child(title_bar)
-                            // Keep `track_focus` off `TitleBar`'s ancestors so native window
-                            // dragging and double-click maximize are not prevented on Windows.
+                            .flex_row()
+                            .child(self.render_nav(window, cx))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h_0()
+                                    .min_w_0()
                                     .flex()
-                                    .flex_row()
-                                    .track_focus(&self.focus)
-                                    .child(self.render_nav(window, cx))
+                                    .flex_col()
+                                    .bg(theme.colors.surface)
                                     .child(
                                         div()
+                                            .id("settings-body")
                                             .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .bg(theme.colors.surface)
+                                            .min_h_0()
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.body_scroll)
+                                            .px(theme.spacing.xl)
+                                            .py(theme.spacing.lg)
                                             .child(
                                                 div()
-                                                    .id("settings-body")
-                                                    .flex_1()
-                                                    .min_h_0()
-                                                    .overflow_y_scroll()
-                                                    .track_scroll(&self.body_scroll)
-                                                    .px(theme.spacing.xl)
-                                                    .py(theme.spacing.lg)
-                                                    .child(
-                                                        div()
-                                                            .w_full()
-                                                            .max_w(theme.density.form_width)
-                                                            .flex()
-                                                            .flex_col()
-                                                            .children(page_header)
-                                                            .child(body),
-                                                    ),
-                                            )
-                                            .child(status_bar),
-                                    ),
+                                                    .w_full()
+                                                    .max_w(theme.density.form_width)
+                                                    .flex()
+                                                    .flex_col()
+                                                    .children(page_header)
+                                                    .child(body),
+                                            ),
+                                    )
+                                    .child(status_bar),
                             ),
                     ),
             )

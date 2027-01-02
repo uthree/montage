@@ -18,6 +18,7 @@ atelier.workspace = true
 atelier-bridge.workspace = true
 env_logger.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
 image.workspace = true
 montage-core.workspace = true
 montage-i18n.workspace = true

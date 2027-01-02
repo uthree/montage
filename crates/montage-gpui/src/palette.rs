@@ -96,42 +96,9 @@ impl PaletteEntry {
     }
 }
 
-/// Format a shortcut string for the current platform (`secondary` -> `⌘` on macOS, `Ctrl+` elsewhere).
+/// Format a shortcut string for the current platform via [`atelier::format_keystroke`].
 pub fn format_shortcut(spec: &str) -> String {
-    #[cfg(target_os = "macos")]
-    {
-        spec.replace("secondary-", "⌘")
-            .replace("shift-", "⇧")
-            .replace("alt-", "⌥")
-            .replace("ctrl-", "⌃")
-            .replace("space", "Space")
-            .replace("delete", "⌫")
-            .replace("home", "Home")
-            .replace("left", "←")
-            .replace("right", "→")
-            .to_uppercase()
-            .replace("SPACE", "Space")
-            .replace("HOME", "Home")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut parts = Vec::new();
-        for token in spec.split('-') {
-            let formatted = match token {
-                "secondary" | "ctrl" => "Ctrl".to_string(),
-                "shift" => "Shift".to_string(),
-                "alt" => "Alt".to_string(),
-                "space" => "Space".to_string(),
-                "delete" => "Del".to_string(),
-                "home" => "Home".to_string(),
-                "left" => "←".to_string(),
-                "right" => "→".to_string(),
-                other => other.to_uppercase(),
-            };
-            parts.push(formatted);
-        }
-        parts.join("+")
-    }
+    atelier::format_keystroke(spec)
 }
 
 /// Returns the English `"{group} {label}"` haystack when `language` is not English.
@@ -375,49 +342,14 @@ pub fn entries(language: Language) -> Vec<PaletteEntry> {
 }
 
 /// How well `query` matches `drawn` or its optional English alias `english`.
-///
-/// Takes the better of the two scores rather than their sum so bilingual rows never artificially
-/// out-rank single-language rows.
 pub fn best_score(query: &str, drawn: &str, english: Option<&str>) -> Option<i32> {
-    let drawn = match_score(query, drawn);
-    let english = english.and_then(|text| match_score(query, text));
-    match (drawn, english) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (found, other) => found.or(other),
-    }
+    atelier::best_score(query, drawn, english)
 }
 
 /// Subsequence fuzzy match score for `query` against `text`, or `None` when it does not match.
-///
-/// Word-start matches (+8) and consecutive character runs (+5) are heavily favored, with a mild
-/// length penalty so short exact names rank ahead of longer strings containing the same letters.
+#[cfg(test)]
 pub fn match_score(query: &str, text: &str) -> Option<i32> {
-    let needle: Vec<char> = query
-        .to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    if needle.is_empty() {
-        return Some(0);
-    }
-    let haystack: Vec<char> = text.to_lowercase().chars().collect();
-
-    let mut score = 0;
-    let mut cursor = 0;
-    let mut previous: Option<usize> = None;
-    for wanted in needle {
-        let found = cursor + haystack[cursor..].iter().position(|c| *c == wanted)?;
-        score += 1;
-        if found == 0 || !haystack[found - 1].is_alphanumeric() {
-            score += 8;
-        }
-        if found > 0 && previous == Some(found - 1) {
-            score += 5;
-        }
-        previous = Some(found);
-        cursor = found + 1;
-    }
-    Some(score - haystack.len() as i32 / 8)
+    atelier::match_score(query, text)
 }
 
 /// Indices into `entries` matching `query`, sorted best-first with stable tie-breaking.

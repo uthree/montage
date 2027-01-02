@@ -12,8 +12,8 @@ use std::borrow::Cow;
 
 use atelier::{Appearance, Assets, Direction, Theme, custom_frame, set_window_background};
 use gpui::{
-    AppContext, Application, AssetSource, Bounds, SharedString, Size, TitlebarOptions,
-    WindowBounds, WindowOptions, px,
+    AppContext, AssetSource, Bounds, SharedString, Size, TitlebarOptions, WindowBounds,
+    WindowOptions, px,
 };
 use montage_session::{AppSettings, ThemeAppearance, VoicevoxSupervisor};
 
@@ -50,7 +50,7 @@ fn main() {
 
     let open_settings_tab = parse_initial_settings_tab();
 
-    Application::new()
+    gpui_platform::application()
         .with_assets(Assets::with_fallback(MontageAssets))
         .run(move |cx| {
             let settings = AppSettings::load();

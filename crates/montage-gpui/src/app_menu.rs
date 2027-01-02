@@ -628,7 +628,6 @@ pub(crate) fn render_app_menu(
             deferred(
                 backdrop.child(
                     anchored()
-                        .anchor(gpui::Corner::TopLeft)
                         .position(point(bounds.left(), theme.density.title_bar))
                         .snap_to_window_with_margin(theme.spacing.sm)
                         .child(
